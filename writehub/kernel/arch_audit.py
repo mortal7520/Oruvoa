@@ -114,6 +114,15 @@ def run_arch_audit(root_dir: Path | None = None, *, strict: bool = True) -> Dict
     pkg_dir = (root / "writehub") if (root / "writehub").is_dir() else (Path(__file__).resolve().parents[1] if root.name == "_bundled" and (root / "modules.json").is_file() else None)
     pkg_base = root if (root / "writehub").is_dir() else (pkg_dir.parent if pkg_dir is not None else root)
     py_files = sorted(pkg_dir.rglob("*.py")) if (pkg_dir is not None and pkg_dir.is_dir()) else []
+    has_manifest_file = (root / "modules.json").is_file() or (root == repo_root().resolve())
+    audit_scope = "repository" if (py_files and has_manifest_file) else "partial"
+    if strict and audit_scope != "repository":
+        findings.append({
+            "code": "incomplete-repository-scope",
+            "severity": "blocking",
+            "path": str(root),
+            "message": "Strict arch-audit requires both a non-empty writehub/ package and modules.json manifest.",
+        })
 
     # 1. Stdlib-only AST check, bare except:pass guard, strict layering & import graph (NO artificial LOC caps)
     prod_py_loc = 0
@@ -189,7 +198,11 @@ def run_arch_audit(root_dir: Path | None = None, *, strict: bool = True) -> Dict
     if root == repo_root().resolve():
         man = load_manifest()
     elif (root / "modules.json").is_file():
-        man = json.loads((root / "modules.json").read_text(encoding="utf-8-sig"))
+        try:
+            man = json.loads((root / "modules.json").read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            man = {}
+            findings.append({"code": "invalid-manifest-json", "severity": "blocking", "file": "modules.json", "message": str(exc)})
     else:
         man = {}
     slots_declared = set((man.get("slots") or {}).keys())
@@ -224,8 +237,8 @@ def run_arch_audit(root_dir: Path | None = None, *, strict: bool = True) -> Dict
                 elic = str((emeta or {}).get("license") or "")
                 if any(bad in elic.upper() for bad in _FORBIDDEN_LIC):
                     findings.append({"code": "forbidden-provenance-license", "severity": "blocking", "engine": str(eng), "license": elic})
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            findings.append({"code": "invalid-provenance-json", "severity": "blocking", "file": "docs/provenance.json", "message": str(exc)})
 
     # 5. Public Studio security & restored UI contract checks (zero CDN, zero innerHTML, zero inline style=, zero middots, :focus-visible, asset links & JS syntax)
     public_loc = 0
@@ -281,6 +294,7 @@ def run_arch_audit(root_dir: Path | None = None, *, strict: bool = True) -> Dict
         "ok": passed,
         "passed": passed,
         "strict": strict,
+        "scope": audit_scope,
         "hard_caps_enforced": False,
         "python_files": len(py_files),
         "max_file_loc": max_file_loc,

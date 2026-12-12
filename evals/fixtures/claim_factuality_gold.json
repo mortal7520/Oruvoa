@@ -9,6 +9,8 @@
     {"id": "cg_neg_sign_flip", "draft": "Q3 营收变化为 +20%。", "evidence": "Q3 营收变化为 -20%。", "expect_passed": false},
     {"id": "cg_http_vs_users", "draft": "We reached 500 users.", "evidence": "Endpoint returned HTTP 500.", "expect_passed": false},
     {"id": "cg_eur_symbol", "draft": "Annual license fee is 100 EUR.", "evidence": "Annual license fee is €100.", "expect_passed": true},
-    {"id": "cg_long_ctx_swap", "draft": "Read path across sixty-four distributed NVMe storage shards achieved latency 98ms; Write path across sixty-four distributed NVMe storage shards achieved latency 15ms.", "evidence": "Read path across sixty-four distributed NVMe storage shards achieved latency 15ms; Write path across sixty-four distributed NVMe storage shards achieved latency 98ms.", "expect_passed": false}
+    {"id": "cg_long_ctx_swap", "draft": "Read path across sixty-four distributed NVMe storage shards achieved latency 98ms; Write path across sixty-four distributed NVMe storage shards achieved latency 15ms.", "evidence": "Read path across sixty-four distributed NVMe storage shards achieved latency 15ms; Write path across sixty-four distributed NVMe storage shards achieved latency 98ms.", "expect_passed": false},
+    {"id": "cg_http_200_vs_201", "draft": "The endpoint returned HTTP 200.", "evidence": "The endpoint returned HTTP 201.", "expect_passed": false},
+    {"id": "cg_unrelated_same_num", "draft": "数据库备份耗时 12 秒。", "evidence": "运动员完成比赛用时 12 秒。", "expect_passed": false}
   ]
 }

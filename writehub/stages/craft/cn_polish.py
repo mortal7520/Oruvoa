@@ -67,11 +67,14 @@ def _protect_spans(text: str) -> Tuple[str, Dict[str, str], str]:
     return "".join(out), tokens, pfx
 
 
-def _restore_spans(text: str, tokens: Mapping[str, str]) -> str:
-    out = text
-    for tok, raw in tokens.items():
-        out = out.replace(tok, raw)
-    return out
+def _restore_spans(text: str, tokens: Mapping[str, str], sentinel_prefix: str = "") -> str:
+    if not tokens:
+        return text
+    if sentinel_prefix:
+        rx = re.compile(f"{re.escape(sentinel_prefix)}[^\\x00]+\\x00")
+        return rx.sub(lambda m: tokens.get(m.group(0), m.group(0)), text)
+    rx = re.compile("|".join(re.escape(tok) for tok in tokens))
+    return rx.sub(lambda m: tokens[m.group(0)], text)
 
 
 def _replace_non_sentinels(text: str, old: str, new: str, sentinel_prefix: str) -> str:
@@ -114,19 +117,41 @@ def polish_text(
     if norm_mode not in ("subtle", "balanced", "full", "formal-safe"):
         norm_mode = "balanced"
 
+    orig_ir = parse_document(norm)
+    orig_fm = norm[: orig_ir.body_start]
+    orig_span_sig = [(sp.kind, sp.raw) for sp in orig_ir.spans]
+
     masked, tokens, pfx = _protect_spans(norm)
+    sentinel_rx = re.compile(f"{re.escape(pfx)}[^\\x00]+\\x00")
     udict = load_user_dictionary(project_dir=project_dir)
-    # Protect user-dictionary exact terms in O(n) single pass on non-sentinel prose segments.
+    # Protect user-dictionary exact terms in O(n) single pass; register ONLY terms actually matched in prose.
     present_terms = [t for t in sorted(udict, key=len, reverse=True) if len(t) >= 2 and t in masked]
+    ud_matched_terms: List[str] = []
     if present_terms:
         term_to_tok: Dict[str, str] = {}
-        for idx, term in enumerate(present_terms):
-            utok = f"{pfx}UD{idx}\x00"
-            tokens[utok] = term
-            term_to_tok[term] = utok
+        ud_counter = 0
+
+        def _sub_ud(m: re.Match[str]) -> str:
+            nonlocal ud_counter
+            term = m.group(0)
+            tok = term_to_tok.get(term)
+            if tok is None:
+                tok = f"{pfx}UD{ud_counter}\x00"
+                ud_counter += 1
+                term_to_tok[term] = tok
+                tokens[tok] = term
+                ud_matched_terms.append(term)
+            return tok
+
         ud_rx = re.compile("|".join(re.escape(t) for t in present_terms))
         parts = re.split(f"({re.escape(pfx)}[^\\x00]+\\x00)", masked)
-        masked = "".join(p if p.startswith(pfx) else ud_rx.sub(lambda m: term_to_tok[m.group(0)], p) for p in parts)
+        masked = "".join(p if p.startswith(pfx) else ud_rx.sub(_sub_ud, p) for p in parts)
+
+    expected_sentinel_seq = [m.group(0) for m in sentinel_rx.finditer(masked)]
+    ud_orig_counts = {t: norm.count(t) for t in ud_matched_terms}
+
+    def _sentinels_intact(buf: str) -> bool:
+        return [m.group(0) for m in sentinel_rx.finditer(buf)] == expected_sentinel_seq
 
     applied: List[str] = []
     cur = masked
@@ -134,7 +159,7 @@ def polish_text(
         if norm_mode not in rule["modes"]:
             continue
         nxt = rule["regex"].sub(rule["replacement"], cur)
-        if nxt != cur:
+        if nxt != cur and _sentinels_intact(nxt):
             applied.append(rule["id"])
             cur = nxt
 
@@ -142,20 +167,20 @@ def polish_text(
         used_oss_cjk = False
         if use_oss:
             ac = run_autocorrect_fix(cur, file_type="md")
-            if ac.get("ok") and all(tok in ac["text"] for tok in tokens):
+            if ac.get("ok") and _sentinels_intact(ac["text"]):
                 used_oss_cjk = True
                 if ac["text"] != cur:
                     applied.append("oss:autocorrect")
                     cur = ac["text"]
             tp = run_typos_fix(cur, ext=".md")
-            if tp.get("ok") and tp.get("changed") and all(tok in tp["text"] for tok in tokens):
+            if tp.get("ok") and tp.get("changed") and _sentinels_intact(tp["text"]):
                 applied.append("oss:typos")
                 cur = tp["text"]
         if not used_oss_cjk:
             paras = cur.split("\n\n")
             spaced = [_apply_cjk_spacing(p, pfx) for p in paras]
             nxt = "\n\n".join(spaced)
-            if nxt != cur:
+            if nxt != cur and _sentinels_intact(nxt):
                 applied.append("cjk-latin-spacing")
                 cur = nxt
 
@@ -165,15 +190,22 @@ def polish_text(
             bp, ap = str(dr["before_pat"]), str(dr["after_pat"])
             if bp and bp != ap and bp not in ap:
                 nxt = _replace_non_sentinels(cur, bp, ap, pfx)
-                if nxt != cur:
+                if nxt != cur and _sentinels_intact(nxt):
                     cur = nxt
                     applied.append(f"cipher:{dr['rule_key']}")
 
     def _spans_intact(candidate: str) -> bool:
-        return all(candidate.count(raw) == norm.count(raw) for raw in tokens.values())
+        if orig_fm and not candidate.startswith(orig_fm):
+            return False
+        cand_ir = parse_document(candidate)
+        if [(sp.kind, sp.raw) for sp in cand_ir.spans] != orig_span_sig:
+            return False
+        if ud_orig_counts and not all(candidate.count(t) == cnt for t, cnt in ud_orig_counts.items()):
+            return False
+        return True
 
-    sentinels_ok = all(tok in cur for tok in tokens)
-    restored = _restore_spans(cur, tokens) if sentinels_ok else norm
+    sentinels_ok = _sentinels_intact(cur)
+    restored = _restore_spans(cur, tokens, pfx) if sentinels_ok else norm
     if sentinels_ok and use_oss and norm_mode in ("balanced", "full"):
         hp = run_harper_fix(restored, project_dir=project_dir)
         if hp.get("ok") and hp.get("changed") and _spans_intact(hp["text"]):

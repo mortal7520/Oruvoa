@@ -211,17 +211,62 @@ def load_local_overrides() -> Dict[str, Any]:
     """Load out-of-tree enable/disable/swap overrides so tracked modules.json stays clean."""
     fp = _override_path()
     if not fp.is_file():
-        return {"disabled_modules": [], "slot_overrides": {}}
+        return {"generation": 0, "disabled_modules": [], "slot_overrides": {}}
     try:
         raw = json.loads(fp.read_text(encoding="utf-8-sig"))
         if isinstance(raw, Mapping):
             return {
+                "generation": int(raw.get("generation") or 0),
                 "disabled_modules": [canonical_module_id(str(x)) for x in (raw.get("disabled_modules") or ())],
                 "slot_overrides": {str(k): str(v) for k, v in (raw.get("slot_overrides") or {}).items()},
             }
     except (OSError, ValueError):
         pass
-    return {"disabled_modules": [], "slot_overrides": {}}
+    return {"generation": 0, "disabled_modules": [], "slot_overrides": {}}
+
+
+@contextlib.contextmanager
+def _override_write_lock(*, timeout_sec: float = 10.0) -> Iterator[None]:
+    """Cross-thread and cross-process exclusive lock covering override read-modify-write & changelog append."""
+    import time
+
+    fp = _override_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    lock_fp = fp.parent / ".modules-overrides.lock"
+    with _CHANGELOG_LOCK:
+        fh = lock_fp.open("a+b")
+        locked = False
+        deadline = time.monotonic() + max(0.5, float(timeout_sec))
+        try:
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out acquiring override write lock: {lock_fp}")
+                    time.sleep(0.02)
+            yield
+        finally:
+            if locked:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            fh.close()
 
 
 def _save_local_overrides(data: Mapping[str, Any]) -> Path:
@@ -234,54 +279,33 @@ def _save_local_overrides(data: Mapping[str, Any]) -> Path:
 
 
 def _append_changelog(action: str, target: str, detail: Mapping[str, Any]) -> Optional[Path]:
-    """Append a hash-chained record to WRITEHUB_HOME/data/status/modules-changelog.jsonl with thread/process locking."""
+    """Append a hash-chained record to WRITEHUB_HOME/data/status/modules-changelog.jsonl (caller holds _override_write_lock)."""
     try:
         sdir = resolve_status_dir()
         sdir.mkdir(parents=True, exist_ok=True)
         log_fp = sdir / "modules-changelog.jsonl"
-        with _CHANGELOG_LOCK:
-            with log_fp.open("a+", encoding="utf-8", newline="\n") as fh:
-                if os.name == "nt":
-                    import msvcrt
-                    fh.seek(0)
-                    try:
-                        msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-                    except OSError:
-                        pass
-                else:
-                    import fcntl
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        with log_fp.open("a+", encoding="utf-8", newline="\n") as fh:
+            fh.seek(0)
+            lines = [ln for ln in fh.read().splitlines() if ln.strip()]
+            prev_hash = "0" * 64
+            if lines:
                 try:
-                    fh.seek(0)
-                    lines = [ln for ln in fh.read().splitlines() if ln.strip()]
-                    prev_hash = "0" * 64
-                    if lines:
-                        try:
-                            prev_hash = str(json.loads(lines[-1]).get("entry_hash") or prev_hash)
-                        except ValueError:
-                            pass
-                    now_iso = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                    body = {
-                        "timestamp": now_iso,
-                        "action": action,
-                        "target": target,
-                        "detail": dict(detail),
-                        "prev_hash": prev_hash,
-                    }
-                    payload = json.dumps(body, ensure_ascii=False, sort_keys=True)
-                    body["entry_hash"] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-                    fh.seek(0, os.SEEK_END)
-                    fh.write(json.dumps(body, ensure_ascii=False) + "\n")
-                    fh.flush()
-                finally:
-                    if os.name == "nt":
-                        try:
-                            fh.seek(0)
-                            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                        except OSError:
-                            pass
-                    else:
-                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    prev_hash = str(json.loads(lines[-1]).get("entry_hash") or prev_hash)
+                except ValueError:
+                    pass
+            now_iso = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            body = {
+                "timestamp": now_iso,
+                "action": action,
+                "target": target,
+                "detail": dict(detail),
+                "prev_hash": prev_hash,
+            }
+            payload = json.dumps(body, ensure_ascii=False, sort_keys=True)
+            body["entry_hash"] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+            fh.seek(0, os.SEEK_END)
+            fh.write(json.dumps(body, ensure_ascii=False) + "\n")
+            fh.flush()
         return log_fp
     except OSError:
         return None
@@ -311,25 +335,45 @@ def is_module_enabled(module_id: str) -> bool:
     return canonical_module_id(module_id) not in disabled_modules()
 
 
-def get_slot_provider(slot_name: str) -> str:
-    """Resolve active provider for a capability slot (env > local override > manifest default)."""
+def resolve_slot_state(slot_name: str) -> Dict[str, Any]:
+    """Resolve and validate a capability slot against its declared provider enum (env > override > default)."""
     man = load_manifest()
     slots = man.get("slots") or {}
     meta = slots.get(slot_name)
     if not isinstance(meta, Mapping):
-        return "disabled"
+        return {"slot": slot_name, "provider": "disabled", "raw_provider": "disabled", "source": "undeclared", "valid": False, "allowed": [], "error": f"Unknown slot '{slot_name}'"}
+    allowed = [str(p) for p in (meta.get("providers") or ())]
+    default = str(meta.get("default") or "disabled")
     env_key = str(meta.get("env_override") or f"WRITEHUB_SLOT_{slot_name.upper()}")
     env_val = os.environ.get(env_key, "").strip()
     if env_val:
-        return env_val
-    ov = load_local_overrides().get("slot_overrides", {})
-    if slot_name in ov and ov[slot_name]:
-        return str(ov[slot_name])
-    return str(meta.get("default") or "disabled")
+        raw_val, src = env_val, f"env:{env_key}"
+    else:
+        ov = load_local_overrides().get("slot_overrides", {})
+        if slot_name in ov and ov[slot_name]:
+            raw_val, src = str(ov[slot_name]), "local_override"
+        else:
+            raw_val, src = default, "default"
+    valid = (not allowed) or (raw_val in allowed)
+    err = "" if valid else f"Invalid provider '{raw_val}' ({src}) for slot '{slot_name}'; allowed: {allowed}"
+    return {
+        "slot": slot_name,
+        "provider": raw_val if valid else default,
+        "raw_provider": raw_val,
+        "source": src,
+        "valid": valid,
+        "allowed": allowed,
+        "error": err,
+    }
 
 
-def set_module_state(module_id: str, *, enabled: bool) -> Dict[str, Any]:
-    """Enable or disable a non-required module in out-of-tree local override (never edits tracked modules.json)."""
+def get_slot_provider(slot_name: str) -> str:
+    """Resolve active validated provider for a capability slot (env > local override > manifest default)."""
+    return str(resolve_slot_state(slot_name)["provider"])
+
+
+def set_module_state(module_id: str, *, enabled: bool, expected_generation: Optional[int] = None) -> Dict[str, Any]:
+    """Enable or disable a non-required module in out-of-tree local override with exclusive lock & generation check."""
     cid = canonical_module_id(module_id)
     man = load_manifest()
     mods = man.get("modules") or {}
@@ -337,26 +381,32 @@ def set_module_state(module_id: str, *, enabled: bool) -> Dict[str, Any]:
         raise KeyError(f"Unknown module '{module_id}'.")
     if not enabled and mods[cid].get("required", False):
         raise ValueError(f"Module '{cid}' is required and cannot be detached.")
-    ov = load_local_overrides()
-    dis = set(ov["disabled_modules"])
-    if enabled:
-        dis.discard(cid)
-    else:
-        dis.add(cid)
-    ov["disabled_modules"] = sorted(dis)
-    fp = _save_local_overrides(ov)
-    log_fp = _append_changelog("enable" if enabled else "disable", cid, {"enabled": enabled})
+    with _override_write_lock():
+        ov = load_local_overrides()
+        cur_gen = int(ov.get("generation") or 0)
+        if expected_generation is not None and cur_gen != int(expected_generation):
+            raise ValueError(f"Override generation conflict: expected {expected_generation}, found {cur_gen}.")
+        dis = set(ov["disabled_modules"])
+        if enabled:
+            dis.discard(cid)
+        else:
+            dis.add(cid)
+        ov["disabled_modules"] = sorted(dis)
+        ov["generation"] = cur_gen + 1
+        fp = _save_local_overrides(ov)
+        log_fp = _append_changelog("enable" if enabled else "disable", cid, {"enabled": enabled, "generation": ov["generation"]})
     return {
         "ok": True,
         "module": cid,
         "enabled": enabled,
+        "override_generation": ov["generation"],
         "override_file": str(fp),
         "changelog_file": str(log_fp) if log_fp else "",
     }
 
 
-def swap_slot_provider(slot_name: str, provider: str) -> Dict[str, Any]:
-    """Swap an external capability slot provider in out-of-tree local override."""
+def swap_slot_provider(slot_name: str, provider: str, *, expected_generation: Optional[int] = None) -> Dict[str, Any]:
+    """Swap an external capability slot provider in out-of-tree local override with exclusive lock & generation check."""
     man = load_manifest()
     slots = man.get("slots") or {}
     if slot_name not in slots:
@@ -364,16 +414,22 @@ def swap_slot_provider(slot_name: str, provider: str) -> Dict[str, Any]:
     allowed = list(slots[slot_name].get("providers") or ())
     if provider not in allowed:
         raise ValueError(f"Provider '{provider}' not in allowed providers for '{slot_name}': {allowed}")
-    ov = load_local_overrides()
-    prev = ov["slot_overrides"].get(slot_name, slots[slot_name].get("default", ""))
-    ov["slot_overrides"][slot_name] = provider
-    fp = _save_local_overrides(ov)
-    used_by = derive_slot_used_by(man).get(slot_name, [])
-    log_fp = _append_changelog("swap", slot_name, {"from": prev, "to": provider, "used_by": used_by})
+    with _override_write_lock():
+        ov = load_local_overrides()
+        cur_gen = int(ov.get("generation") or 0)
+        if expected_generation is not None and cur_gen != int(expected_generation):
+            raise ValueError(f"Override generation conflict: expected {expected_generation}, found {cur_gen}.")
+        prev = ov["slot_overrides"].get(slot_name, slots[slot_name].get("default", ""))
+        ov["slot_overrides"][slot_name] = provider
+        ov["generation"] = cur_gen + 1
+        fp = _save_local_overrides(ov)
+        used_by = derive_slot_used_by(man).get(slot_name, [])
+        log_fp = _append_changelog("swap", slot_name, {"from": prev, "to": provider, "used_by": used_by, "generation": ov["generation"]})
     return {
         "ok": True,
         "slot": slot_name,
         "provider": provider,
+        "override_generation": ov["generation"],
         "used_by": used_by,
         "override_file": str(fp),
         "changelog_file": str(log_fp) if log_fp else "",
@@ -470,16 +526,22 @@ def verify_modules(*, emit_receipt: bool = True) -> Dict[str, Any]:
                 "error": str(exc),
             })
 
-    slots_status = {
-        sname: {
-            "provider": get_slot_provider(sname),
+    slots_status: Dict[str, Dict[str, Any]] = {}
+    for sname, smeta in (man.get("slots") or {}).items():
+        st = resolve_slot_state(sname)
+        if not st["valid"]:
+            errors.append({"id": f"slot:{sname}", "error": st["error"]})
+        slots_status[sname] = {
+            "provider": st["raw_provider"],
+            "effective_provider": st["provider"],
+            "source": st["source"],
+            "valid": st["valid"],
             "default": smeta.get("default", ""),
             "upstream": smeta.get("upstream", ""),
             "license": smeta.get("license", ""),
             "used_by": used_by.get(sname, []),
+            **({"error": st["error"]} if st["error"] else {}),
         }
-        for sname, smeta in (man.get("slots") or {}).items()
-    }
     passed = len(errors) == 0
     now_iso = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     conditions = [

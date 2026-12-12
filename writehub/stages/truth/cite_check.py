@@ -287,14 +287,29 @@ def verify_bibliography(
             "reason": reason,
         })
 
-    passed = all(r["verdict"] in ("verified", "unverified_offline") for r in results)
+    verified_count = sum(1 for r in results if r["verdict"] == "verified")
+    unverified_count = sum(1 for r in results if r["verdict"] == "unverified_offline")
+    conflict_count = sum(1 for r in results if r["verdict"] not in ("verified", "unverified_offline"))
+    no_known_conflicts = conflict_count == 0
+    all_verified = len(results) > 0 and verified_count == len(results)
+    if not no_known_conflicts:
+        verification_status = "failed"
+    elif all_verified:
+        verification_status = "verified"
+    else:
+        verification_status = "unverified_offline"
     return {
         "ok": True,
         "status": "ok",
         "verify_live": bool(verify_live),
-        "passed": passed,
+        "passed": no_known_conflicts,
+        "no_known_conflicts": no_known_conflicts,
+        "all_verified": all_verified,
+        "verification_status": verification_status,
         "entries_count": len(results),
-        "verified_count": sum(1 for r in results if r["verdict"] == "verified"),
+        "verified_count": verified_count,
+        "unverified_count": unverified_count,
+        "conflict_count": conflict_count,
         "entries": results,
     }
 

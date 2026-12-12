@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import tempfile
 import unittest
 import zipfile
@@ -133,7 +134,11 @@ class TestV8DeepAndBroad(unittest.TestCase):
         self.assertFalse(read_aloud_proof("Short line.\n" + "word " * 45 + ".")["passed"])
 
     def test_live_2026_oss_binaries_and_multiline_harper_regression(self) -> None:
+        if os.environ.get("WRITEHUB_DISABLE_OSS_BINS") == "1":
+            self.skipTest("OSS binaries disabled via WRITEHUB_DISABLE_OSS_BINS=1")
+        executed = 0
         if find_binary("weavon"):
+            executed += 1
             r = convert_weavon("# Hello\n\nWorld.", to_fmt="docx")
             self.assertTrue(r["ok"] and r["byte_length"] > 500)
             # Sandbox guard: local file image MUST NOT be embedded in EPUB!
@@ -143,26 +148,36 @@ class TestV8DeepAndBroad(unittest.TestCase):
                     self.assertFalse(any("win.ini" in n.lower() or n.lower().endswith(".ini") for n in zf.namelist()))
             self.assertTrue(audit_weavon_loss("# Title\n\nBody.", to_fmt="docx")["ok"])
         if find_binary("lychee"):
+            executed += 1
             lk = run_lychee_check("Broken ref: [missing](./does_not_exist_12345.md)\n", offline=True)
             self.assertTrue(lk["ok"] and lk["errors_count"] >= 1)
         if find_binary("t2l"):
+            executed += 1
             self.assertIn("Hello", convert_tylax("= Hello\n\n$a + b = c$\n", direction="t2l")["text"])
         if find_binary("typlite"):
+            executed += 1
             self.assertIn("Hello", convert_typlite("= Hello\n\nSimple paragraph.\n")["markdown"])
         if find_binary("zhconv"):
+            executed += 1
             self.assertIn("軟體", convert_zhconv("软件工程与服务器", variant="zh-TW")["text"])
         if find_binary("resvg"):
+            executed += 1
             card = render_svg_card("WriteHub v8", "Fast local Rust engines.", rasterize_png=True)
             self.assertTrue(card["png"]["ok"] and card.get("png_base64"))
         if find_binary("inklecate"):
+            executed += 1
             self.assertIn("inkVersion", compile_ink("Hello world!\n* [Go] Done.\n-> END\n")["story_json"])
         if find_binary("harper-cli"):
+            executed += 1
             # Critical regression: multi-line LF & CRLF MUST NOT corrupt offsets on Windows!
             self.assertEqual(run_harper_fix("Line one.\nThis is an test.")["text"], "Line one.\nThis is a test.")
             self.assertEqual(run_harper_fix("Line one.\r\nThis is an test.")["text"], "Line one.\r\nThis is a test.")
         if find_binary("vale"):
+            executed += 1
             vr = run_vale_lint("It is worth noting that this tool carries weight.", profile_id="technical_doc")
             self.assertTrue(vr["ok"] and vr["available"])
+        if executed == 0:
+            self.skipTest("No optional 2026 OSS binaries installed on PATH")
 
     def test_existing_modules_v8_depth_upgrades(self) -> None:
         from writehub.stages.craft.editorial import compare_drafts_style_controlled
@@ -243,8 +258,13 @@ class TestV8DeepAndBroad(unittest.TestCase):
             st.record_audit_run("d", True, 0, {"big": "x" * 4000})
             with st._connect() as c:
                 json.loads(c.execute("SELECT summary_json FROM wh_audit_runs ORDER BY id DESC LIMIT 1").fetchone()[0])
-            # H11: arch-audit on external empty dir does not emit 29 false missing-module errors
-            self.assertTrue(run_arch_audit(k, strict=True)["passed"])
+            # H11 / P2-05: partial scan passes without false missing-module errors; strict repo audit rejects empty dir
+            partial_aud = run_arch_audit(k, strict=False)
+            self.assertTrue(partial_aud["passed"])
+            self.assertEqual(partial_aud["scope"], "partial")
+            strict_aud = run_arch_audit(k, strict=True)
+            self.assertFalse(strict_aud["passed"])
+            self.assertTrue(any(f["code"] == "incomplete-repository-scope" for f in strict_aud["findings"]))
             # H13/H14: sanitize multi-match + WSL mount path
             leak = k / "leak.md"
             leak.write_text("one /ho" + "me/alice/a and /ho" + "me/bob/b and /m" + "nt/d/secret/file\n", encoding="utf-8")

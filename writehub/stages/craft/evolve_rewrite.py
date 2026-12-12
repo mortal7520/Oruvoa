@@ -9,7 +9,7 @@ from ...connectors.local_gpu import call_local_llm
 from ...kernel.doc import parse_document
 from ...kernel.manifest import is_module_enabled
 
-_NUM_RE = re.compile(r"\b\d+(?:[.,]\d+)?(?:\s*(?:%|ms|s|x|倍|万|亿|MB|GB|元))?")
+_NUM_RE = re.compile(r"(?<![0-9A-Za-z_])\d+(?:[.,]\d+)?(?:\s*(?:%|％|ms|s|x|倍|万|亿|MB|GB|元))?")
 
 
 def _dominates(a: Mapping[str, float], b: Mapping[str, float], axes: Sequence[str]) -> bool:
@@ -21,6 +21,7 @@ def pareto_rank_candidates(
     *,
     evidence_text: str = "",
     reference_voice: str = "",
+    source_text: str = "",
     lint_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """FCP-gated Pareto ranker (arXiv:2606.03361 + pairwise Condorcet cycle detection arXiv:2510.15514)."""
@@ -29,6 +30,11 @@ def pareto_rank_candidates(
     if not candidates:
         raise ValueError("Provide at least 1 candidate to rank.")
     base_nums = set(_NUM_RE.findall(evidence_text or ""))
+    src_ir = parse_document(source_text) if source_text else None
+    src_spans = [(sp.kind, sp.raw) for sp in src_ir.spans] if src_ir is not None else None
+    src_fm = src_ir.raw_text[: src_ir.body_start] if src_ir is not None else ""
+    src_nums = set(_NUM_RE.findall(source_text or "")) if source_text else set()
+    anchor_nums = base_nums or src_nums
     ref_ir = parse_document(reference_voice or "")
     ref_sl = float(ref_ir.metrics.get("sentence_mean") or 18.0)
 
@@ -43,12 +49,21 @@ def pareto_rank_candidates(
 
         ir = parse_document(text)
         c_nums = set(_NUM_RE.findall(text))
-        if base_nums:
-            kept = len(base_nums & c_nums) / len(base_nums)
-            invented = len(c_nums - base_nums)
+        invariants_ok = True
+        if src_spans is not None:
+            if src_fm and not ir.raw_text.startswith(src_fm):
+                invariants_ok = False
+            elif [(sp.kind, sp.raw) for sp in ir.spans] != src_spans:
+                invariants_ok = False
+
+        if anchor_nums:
+            kept = len(anchor_nums & c_nums) / len(anchor_nums)
+            invented = len(c_nums - anchor_nums)
             fact_s = max(0.0, round(100.0 * kept - 25.0 * invented, 1))
         else:
             fact_s = 100.0
+        if not invariants_ok:
+            fact_s = 0.0
 
         blocking = 0
         clean_s = 100.0
@@ -65,12 +80,13 @@ def pareto_rank_candidates(
             "rule_cleanliness": float(explicit_scores.get("rule_cleanliness", clean_s)) if explicit_scores else clean_s,
             "voice_fidelity": float(explicit_scores.get("voice_fidelity", voice_s)) if explicit_scores else voice_s,
         }
-        gate_passed = blocking == 0 and scores["fact_preservation"] >= 90.0
+        gate_passed = invariants_ok and blocking == 0 and scores["fact_preservation"] >= 90.0
         evaluated.append({
             "index": idx,
             "label": label,
             "text": text,
             "preview": text.strip()[:140],
+            "invariants_preserved": invariants_ok,
             "gate_passed": gate_passed,
             "blocking_count": blocking,
             "scores": scores,
@@ -79,7 +95,12 @@ def pareto_rank_candidates(
         })
 
     axes = ("fact_preservation", "rule_cleanliness", "voice_fidelity")
-    pool = [e for e in evaluated if e["gate_passed"]] or evaluated
+    all_failed = not any(e["gate_passed"] for e in evaluated)
+    if all_failed:
+        inv_pool = [e for e in evaluated if e["invariants_preserved"]]
+        pool = inv_pool if inv_pool else evaluated
+    else:
+        pool = [e for e in evaluated if e["gate_passed"]]
     for a in pool:
         for b in pool:
             if a["index"] != b["index"] and _dominates(b["scores"], a["scores"], axes):
@@ -105,8 +126,8 @@ def pareto_rank_candidates(
     best = frontier[0] if frontier else pool[0]
     return {
         "ok": True,
-        "fcp_gating_applied": bool(lint_fn is not None or base_nums),
-        "all_candidates_failed_gate": not any(e["gate_passed"] for e in evaluated),
+        "fcp_gating_applied": bool(lint_fn is not None or anchor_nums or src_spans is not None),
+        "all_candidates_failed_gate": all_failed,
         "pairwise_cycle_detected": has_cycle,
         "recommended_index": best["index"],
         "recommended_label": best["label"],
@@ -149,7 +170,23 @@ def run_gepa_evolution(
             pool.append({"label": f"gepa_r{r_idx}", "text": cur})
             llm_rounds_completed += 1
 
-    ranked = pareto_rank_candidates(pool, evidence_text=evidence_text, reference_voice=reference_voice, lint_fn=lint_fn)
+    ranked = pareto_rank_candidates(
+        pool,
+        evidence_text=evidence_text,
+        reference_voice=reference_voice,
+        source_text=draft_text,
+        lint_fn=lint_fn,
+    )
+    if ranked.get("all_candidates_failed_gate"):
+        return {
+            "ok": False,
+            "status": "all_candidates_failed_gate",
+            "mode": "gepa_local_llm" if llm_rounds_completed > 0 else "rank_only_no_llm",
+            "rounds_completed": llm_rounds_completed,
+            "recommended_label": "orig",
+            "best_text": draft_text,
+            "pareto": ranked,
+        }
     best_cand = ranked["candidates"][ranked["recommended_index"]]
     return {
         "ok": True,

@@ -5,28 +5,45 @@
       "domain_id": "academic_paper",
       "mode": "formal-safe",
       "text": "值得注意的是，公式 $$E = mc^2$$ 与行内 $x_i + y_i = z_i$ 满足 \\cite{vaswani2017} 及 \\ref{eq:main}。\n\n```python\ndef f(x):\n    return x * 2\n```\n",
-      "must_preserve": ["$$E = mc^2$$", "$x_i + y_i = z_i$", "\\cite{vaswani2017}", "\\ref{eq:main}", "return x * 2"]
+      "must_preserve": ["$$E = mc^2$$", "$x_i + y_i = z_i$", "\\cite{vaswani2017}", "\\ref{eq:main}", "return x * 2"],
+      "must_change": false
     },
     {
       "id": "inv_indented_pre_url",
       "domain_id": "tech_security_report",
       "mode": "full",
       "text": "总而言之详见 https://example.org/spec?v=4#sec-2 说明。\n\n    const_val = 42  # indented block\n\n<pre>\nkeep raw pre block intact\n</pre>\n",
-      "must_preserve": ["https://example.org/spec?v=4#sec-2", "    const_val = 42  # indented block", "<pre>\nkeep raw pre block intact\n</pre>"]
+      "must_preserve": ["https://example.org/spec?v=4#sec-2", "    const_val = 42  # indented block", "<pre>\nkeep raw pre block intact\n</pre>"],
+      "must_change": true,
+      "must_not_contain": ["总而言之"]
     },
     {
       "id": "inv_cjk_math_placeholder",
       "domain_id": "bilingual_localization",
       "mode": "balanced",
-      "text": "值得注意的是欢迎 {user_name} 查看 $$A中B$$ 与 \\(f(x)中文A\\) 指标。",
-      "must_preserve": ["{user_name}", "$$A中B$$", "\\(f(x)中文A\\)"]
+      "text": "值得注意的是，欢迎{user_name}查看WriteHub指标，公式 $$A中B$$ 与 \\(f(x)中文A\\) 保持不变。",
+      "must_preserve": ["{user_name}", "$$A中B$$", "\\(f(x)中文A\\)"],
+      "must_change": true,
+      "must_contain": ["查看 WriteHub 指标"]
     },
     {
       "id": "inv_pua_printf_positional_script",
       "domain_id": "bilingual_localization",
       "mode": "full",
-      "text": "欢迎%s登录，剩余 {0} 次，零点 $0$，含代码 `x = \"\\ue000 keep\"` 与 <script>const k = 1;</script>。",
-      "must_preserve": ["欢迎%s登录", "{0}", "$0$", "`x = \"\\ue000 keep\"`", "<script>const k = 1;</script>"]
+      "text": "总而言之欢迎%s登录WriteHub，剩余 {0} 次，零点 $0$，含代码 `x = \"\\ue000 keep\"` 与 <script>const k = 1;</script>。",
+      "must_preserve": ["%s", "{0}", "$0$", "`x = \"\\ue000 keep\"`", "<script>const k = 1;</script>"],
+      "must_change": true,
+      "must_not_contain": ["总而言之"],
+      "must_contain": ["登录 WriteHub"]
+    },
+    {
+      "id": "inv_table_blockquote_minus_math",
+      "domain_id": "everyday_bilingual",
+      "mode": "balanced",
+      "text": "我们用Python测试了差值 $x  -  y$。\n\n| 型号A | 值 |\n| --- | --- |\n| 型号A | 100 |\n\n>  原始引文型号A\n",
+      "must_preserve": ["$x  -  y$", "| 型号A | 值 |\n| --- | --- |\n| 型号A | 100 |", ">  原始引文型号A"],
+      "must_change": true,
+      "must_contain": ["我们用 Python 测试了差值"]
     }
   ]
 }

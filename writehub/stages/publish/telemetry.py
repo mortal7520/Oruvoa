@@ -2,12 +2,34 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from ...kernel.manifest import is_module_enabled
 from ...kernel.store import WriteHubStore
+
+
+def _parse_finite_metric(val: Any, *, is_rate: bool = False) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return f if math.isfinite(f) else None
+    s = str(val).strip()
+    if not s:
+        return None
+    pct = s.endswith(("%", "％"))
+    if pct:
+        s = s[:-1].strip()
+    try:
+        f = float(s)
+    except ValueError:
+        return None
+    if not math.isfinite(f):
+        return None
+    return (f / 100.0) if (pct and is_rate) else f
 
 _FRICTION_PATTERNS: Sequence[tuple[str, re.Pattern[str]]] = (
     ("missing_evidence", re.compile(r"(?:数据来源|证据呢|有数据吗|胡说|没测过|source\?|citation|proof\?)", re.I)),
@@ -25,12 +47,29 @@ def record_publish_telemetry(
     *,
     comments: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    """Persist real post-publish engagement metrics & reader comments into local SQLite."""
+    """Persist real post-publish engagement metrics & reader comments into local SQLite with numeric sanitization."""
     if not is_module_enabled("stages.publish"):
         return {"ok": True, "status": "detached"}
     if store is None:
         return {"ok": False, "status": "store_disabled", "error": "Store is disabled."}
-    return store.record_telemetry(doc_id, platform, metrics, comments)
+    clean_metrics: Dict[str, Any] = {}
+    invalid_keys: List[str] = []
+    for k, v in (metrics or {}).items():
+        ks = str(k)
+        is_rate = ks in ("completion_rate", "ctr")
+        if is_rate:
+            parsed = _parse_finite_metric(v, is_rate=True)
+            if parsed is None:
+                invalid_keys.append(ks)
+            else:
+                clean_metrics[ks] = round(parsed, 6)
+        else:
+            parsed = _parse_finite_metric(v, is_rate=False)
+            clean_metrics[ks] = parsed if parsed is not None else v
+    res = store.record_telemetry(doc_id, platform, clean_metrics, comments)
+    if invalid_keys:
+        res["ignored_invalid_metrics"] = invalid_keys
+    return res
 
 
 def analyze_publish_telemetry(
@@ -49,12 +88,21 @@ def analyze_publish_telemetry(
     friction_counts: Counter[str] = Counter()
     completion_rates: List[float] = []
     ctr_rates: List[float] = []
+    invalid_samples = 0
     for r in rows:
         m = r.get("metrics") or {}
         if m.get("completion_rate") is not None:
-            completion_rates.append(float(m["completion_rate"]))
+            v = _parse_finite_metric(m["completion_rate"], is_rate=True)
+            if v is not None:
+                completion_rates.append(v)
+            else:
+                invalid_samples += 1
         if m.get("ctr") is not None:
-            ctr_rates.append(float(m["ctr"]))
+            v = _parse_finite_metric(m["ctr"], is_rate=True)
+            if v is not None:
+                ctr_rates.append(v)
+            else:
+                invalid_samples += 1
         for c in (r.get("comments") or ()):
             s = str(c or "")
             for tag, rx in _FRICTION_PATTERNS:
@@ -63,6 +111,8 @@ def analyze_publish_telemetry(
     return {
         "ok": True,
         "records_count": len(rows),
+        "valid_samples": len(completion_rates) + len(ctr_rates),
+        "invalid_samples": invalid_samples,
         "avg_completion_rate": round(sum(completion_rates) / len(completion_rates), 4) if completion_rates else None,
         "avg_ctr": round(sum(ctr_rates) / len(ctr_rates), 4) if ctr_rates else None,
         "top_reader_frictions": [{"signal": k, "count": v} for k, v in friction_counts.most_common()],

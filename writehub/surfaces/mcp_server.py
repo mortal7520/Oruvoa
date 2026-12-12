@@ -53,6 +53,10 @@ def _build_tools() -> List[Dict[str, Any]]:
     ]
 
 
+class _UnknownToolError(KeyError):
+    """Raised when tools/call names an unregistered MCP tool."""
+
+
 def _dispatch_tool(name: str, args: Mapping[str, Any], svc: WriteHubService, *, http_confined: bool = False) -> Dict[str, Any]:
     a = {k: v for k, v in (args or {}).items() if not (http_confined and k in HTTP_FORBIDDEN_ARGS)}
     if name == "wh_lint":
@@ -144,17 +148,27 @@ def _dispatch_tool(name: str, args: Mapping[str, Any], svc: WriteHubService, *, 
         if act in ("telemetry_record", "telemetry_analyze"):
             return svc.telemetry("record" if act == "telemetry_record" else "analyze", **a)
         raise ValueError(f"Unknown admin action: {act}")
-    raise KeyError(f"Unknown MCP tool: {name}")
+    raise _UnknownToolError(f"Unknown MCP tool: {name}")
 
 
 _SUPPORTED_MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 
-def handle_jsonrpc_request(req: Mapping[str, Any], *, service: Optional[WriteHubService] = None, http_confined: bool = False) -> Dict[str, Any]:
-    """Handle one MCP JSON-RPC 2.0 request (enforces confinement when invoked over HTTP)."""
+def handle_jsonrpc_request(req: Any, *, service: Optional[WriteHubService] = None, http_confined: bool = False) -> Dict[str, Any]:
+    """Handle one MCP JSON-RPC 2.0 request (strict JSON-RPC 2.0 + MCP 2025-11-25 error/isError semantics)."""
+    if not isinstance(req, Mapping):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: top-level JSON must be an object."}}
     rid = req.get("id")
-    method = str(req.get("method") or "")
-    params = req.get("params") if isinstance(req.get("params"), Mapping) else {}
+    if req.get("jsonrpc") != "2.0":
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "Invalid Request: jsonrpc must equal '2.0'."}}
+    raw_method = req.get("method")
+    if not isinstance(raw_method, str) or not raw_method.strip():
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "Invalid Request: method must be a non-empty string."}}
+    method = raw_method
+    raw_params = req.get("params")
+    if raw_params is not None and not isinstance(raw_params, Mapping):
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params: params must be an object."}}
+    params = raw_params if isinstance(raw_params, Mapping) else {}
     svc = service if service is not None else WriteHubService(with_store=False)
 
     if method == "initialize":
@@ -205,20 +219,32 @@ def handle_jsonrpc_request(req: Mapping[str, Any], *, service: Optional[WriteHub
             txt = txt.replace('<script src="app.js"></script>', f"<script>\n{ajs_body}\n</script>")
         return {"jsonrpc": "2.0", "id": rid, "result": {"contents": [{"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": txt}]}}
     if method == "tools/call":
-        tname = str(params.get("name") or "")
-        targs = params.get("arguments") if isinstance(params.get("arguments"), Mapping) else {}
+        raw_tname = params.get("name")
+        if not isinstance(raw_tname, str) or not raw_tname.strip():
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params: tools/call requires non-empty string 'name'."}}
+        tname = raw_tname
+        raw_targs = params.get("arguments")
+        if raw_targs is not None and not isinstance(raw_targs, Mapping):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params: 'arguments' must be a JSON object."}}
+        targs = raw_targs if isinstance(raw_targs, Mapping) else {}
         try:
             payload = _dispatch_tool(tname, targs, svc, http_confined=http_confined)
-            return {
-                "jsonrpc": "2.0",
-                "id": rid,
-                "result": {
-                    "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
-                    "structuredContent": payload,
-                },
+            is_err = isinstance(payload, Mapping) and payload.get("ok") is False
+            result_obj: Dict[str, Any] = {
+                "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+                "structuredContent": payload,
             }
-        except Exception as exc:
+            if is_err:
+                result_obj["isError"] = True
+            return {"jsonrpc": "2.0", "id": rid, "result": result_obj}
+        except _UnknownToolError as exc:
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": _safe_mcp_err(exc, http_confined)}}
+        except (ValueError, TypeError, KeyError) as exc:
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": _safe_mcp_err(exc, http_confined)}}
+        except PermissionError as exc:
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": _safe_mcp_err(exc, http_confined)}}
+        except Exception as exc:
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": _safe_mcp_err(exc, http_confined)}}
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
@@ -235,12 +261,18 @@ def run_mcp_stdio() -> int:
             continue
         try:
             req = json.loads(s)
-        except ValueError:
+        except ValueError as exc:
+            err_resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}}
+            sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
             continue
         if not isinstance(req, Mapping):
+            err_resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: expected JSON object."}}
+            sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
             continue
         resp = handle_jsonrpc_request(req, service=svc, http_confined=False)
-        if req.get("id") is not None:
+        if req.get("id") is not None or "error" in resp:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()
     return 0

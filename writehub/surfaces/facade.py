@@ -169,8 +169,12 @@ class WriteHubService:
         return out
 
     def polish(self, text: str, domain_id: str = "everyday_bilingual", *, mode: str = "auto", use_oss: bool = True, project_dir: Optional[Path] = None) -> Dict[str, Any]:
-        eff_mode = resolve_profile(domain_id).get("polish_mode", "balanced") if (not mode or mode == "auto") else mode
-        return polish_text(text, domain_id=domain_id, mode=eff_mode, use_oss=use_oss, project_dir=project_dir, store=self.store)
+        prof = resolve_profile(domain_id)
+        eff_mode = prof.get("polish_mode", "balanced") if (not mode or mode == "auto") else mode
+        res = polish_text(text, domain_id=domain_id, mode=eff_mode, use_oss=use_oss, project_dir=project_dir, store=self.store)
+        res.setdefault("profile_id", prof["id"])
+        res.setdefault("mode", eff_mode)
+        return res
 
     def audit(
         self,
@@ -207,6 +211,46 @@ class WriteHubService:
         dyn_rep = calibrate_dynamic_rubric(text, exemplars=exemplars, domain_id=domain_id, model_family=model_family) if (exemplars or model_family) else None
         reader_check = build_reader_check(domain_id, has_evidence=bool(grounded_ev), has_assignment_prompt=bool((assignment_prompt or "").strip()), has_exemplars=bool(exemplars))
 
+        # Aggregate diagnostics across ALL audit stages (lint, provenance, fact_verify, cite_check) for SARIF/rdjsonl & blocking_count.
+        all_findings: List[Dict[str, Any]] = list(lint_rep.get("findings") or ())
+        if prov_rep is not None:
+            for pf in (prov_rep.get("findings") or ()):
+                all_findings.append({
+                    "engine": "provenance",
+                    "rule": str(pf.get("code") or "provenance-violation"),
+                    "severity": str(pf.get("severity") or "blocking"),
+                    "line": int(pf.get("line") or 1),
+                    "column": int(pf.get("column") or 1),
+                    "message": str(pf.get("message") or "Provenance boundary violation."),
+                })
+        if fact_rep is not None:
+            for cl in (fact_rep.get("claims") or ()):
+                vd = str(cl.get("verdict") or "")
+                if vd in ("CONTRADICTED", "UNVERIFIED", "PARTIALLY_SUPPORTED"):
+                    sev = "blocking" if vd in ("CONTRADICTED", "UNVERIFIED") else "review_required"
+                    all_findings.append({
+                        "engine": "fact_verify",
+                        "rule": f"fact-{vd.lower()}",
+                        "severity": sev,
+                        "line": int(cl.get("line") or 1),
+                        "column": 1,
+                        "message": f"[{vd}] {cl.get('claim', '')} — {cl.get('reason', '')}".strip(),
+                    })
+        if cite_rep is not None:
+            for ent in (cite_rep.get("entries") or ()):
+                vd = str(ent.get("verdict") or "")
+                if vd not in ("verified", "unverified_offline"):
+                    all_findings.append({
+                        "engine": "cite_check",
+                        "rule": f"cite-{vd}",
+                        "severity": "blocking",
+                        "line": 1,
+                        "column": 1,
+                        "message": f"[{vd}] {ent.get('doi') or ent.get('cite_key') or ''}: {ent.get('reason') or ''}".strip(),
+                    })
+
+        unified_diagnostics = [normalize_diagnostic(f, default_stage="audit").to_dict() for f in all_findings]
+        total_blocking = sum(1 for f in all_findings if f.get("severity") == "blocking")
         passed = (
             bool(lint_rep["passed"])
             and (prov_rep is None or bool(prov_rep["passed"]))
@@ -214,12 +258,14 @@ class WriteHubService:
             and (cite_rep is None or bool(cite_rep["passed"]))
         )
         if self.store is not None:
-            self.store.record_audit_run(domain_id, passed, lint_rep["blocking_count"], {"findings": len(lint_rep["findings"])})
+            self.store.record_audit_run(domain_id, passed, total_blocking, {"findings": len(all_findings)})
         out: Dict[str, Any] = {
             "ok": True,
             "passed": passed,
             "domain_id": domain_id,
             "profile_id": prof["id"],
+            "blocking_count": total_blocking,
+            "diagnostics": unified_diagnostics,
             "lint": lint_rep,
             "provenance_boundary": prov_rep,
             "fact_verify": fact_rep,
@@ -228,10 +274,10 @@ class WriteHubService:
             "aigc_fp_risk": aigc_rep,
             "reader_check": reader_check,
         }
-        if sarif and "sarif" in lint_rep:
-            out["sarif"] = lint_rep["sarif"]
-        if rdjsonl and "rdjsonl" in lint_rep:
-            out["rdjsonl"] = lint_rep["rdjsonl"]
+        if sarif:
+            out["sarif"] = format_diagnostics_sarif(all_findings, tool_version=__version__)
+        if rdjsonl:
+            out["rdjsonl"] = format_diagnostics_rdjsonl(all_findings)
         return out
 
     def intake(self, action: str, **kw: Any) -> Dict[str, Any]:
@@ -284,9 +330,10 @@ class WriteHubService:
             return {"ok": True, "status": "module_detached", "module": "stages.truth"}
         if act == "verify":
             ev_txt = kw.get("evidence_text", "")
-            kb = Path(kw["kb_dir"]) if kw.get("kb_dir") else (default_kb_dir() if not str(ev_txt).strip() else None)
-            kb_fn = query_kb if is_module_enabled("stages.knowledge") else None
-            return verify_claims(kw.get("text", ""), ev_txt, kb_dir=kb, store=self.store, kb_query_fn=kb_fn, scope_keywords=kw.get("scope_keywords") or (), use_local_llm=coerce_bool(kw.get("use_local_llm"), False))
+            kb_enabled = is_module_enabled("stages.knowledge")
+            kb = Path(kw["kb_dir"]) if kw.get("kb_dir") else (default_kb_dir() if (kb_enabled and not str(ev_txt).strip()) else None)
+            kb_fn = query_kb if kb_enabled else None
+            return verify_claims(kw.get("text", ""), ev_txt, kb_dir=kb, store=self.store, kb_query_fn=kb_fn, allow_kb=kb_enabled, scope_keywords=kw.get("scope_keywords") or (), use_local_llm=coerce_bool(kw.get("use_local_llm"), False))
         if act == "provenance":
             return audit_provenance_boundary(kw.get("text", ""), assignment_prompt=kw.get("assignment_prompt", ""), evidence_text=kw.get("evidence_text", ""), domain_id=kw.get("domain_id", "everyday_bilingual"))
         if act == "cite":
@@ -392,6 +439,8 @@ class WriteHubService:
         return capture_to_kb(source, kb_dir or default_kb_dir(), kind=kind, title=title, tags=tags, source_url=source_url, allow_live_tools=allow_live_tools, store=self.store, ingest_fn=ing_fn)
 
     def kb(self, action: str, **kw: Any) -> Dict[str, Any]:
+        if not is_module_enabled("stages.knowledge"):
+            return {"ok": False, "status": "module_detached", "module": "stages.knowledge", "error": "stages.knowledge is detached"}
         kb_d = Path(kw["kb_dir"]) if kw.get("kb_dir") else default_kb_dir()
         act = (action or "query").strip().lower()
         if act == "query":

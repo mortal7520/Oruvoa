@@ -83,12 +83,17 @@ def lint_cn_and_vertical(
                 win_start = max(ir.body_start, s - 28)
                 if _NEGATION_WINDOW_RE.search(masked[win_start:s]):
                     continue
+                ln_no = ir.offset_to_line(s)
+                col_no = (s - ir.line_starts[ln_no - 1]) + 1
                 findings.append({
                     "engine": "cn_lint",
                     "rule": rule["id"],
                     "gate": gate,
                     "severity": rule["severity"],
-                    "line": ir.offset_to_line(s),
+                    "line": ln_no,
+                    "column": col_no,
+                    "start_offset": s,
+                    "end_offset": e,
                     "match": tok[:80],
                     "message": rule["message"],
                 })
@@ -110,12 +115,17 @@ def lint_cn_and_vertical(
                     continue
                 for m in rx.finditer(masked):
                     if not ir.should_ignore(m.start(), m.end(), bid):
+                        ln_no = ir.offset_to_line(m.start())
+                        col_no = (m.start() - ir.line_starts[ln_no - 1]) + 1
                         findings.append({
                             "engine": "local_overlay",
                             "rule": bid,
                             "gate": "overlay_blacklist",
                             "severity": "blocking",
-                            "line": ir.offset_to_line(m.start()),
+                            "line": ln_no,
+                            "column": col_no,
+                            "start_offset": m.start(),
+                            "end_offset": m.end(),
                             "match": m.group(0)[:80],
                             "message": breason,
                         })
@@ -128,12 +138,17 @@ def lint_cn_and_vertical(
                 idx = masked.find(t, ir.body_start)
                 while idx != -1:
                     if not ir.should_ignore(idx, idx + len(t), "overlay-forbidden-term") and t.lower() not in udict_low:
+                        ln_no = ir.offset_to_line(idx)
+                        col_no = (idx - ir.line_starts[ln_no - 1]) + 1
                         findings.append({
                             "engine": "local_overlay",
                             "rule": "overlay-forbidden-term",
                             "gate": "overlay_domain",
                             "severity": "review_required",
-                            "line": ir.offset_to_line(idx),
+                            "line": ln_no,
+                            "column": col_no,
+                            "start_offset": idx,
+                            "end_offset": idx + len(t),
                             "match": t,
                             "message": f"Term '{t}' is disallowed by local overlay for '{domain_id}'.",
                         })

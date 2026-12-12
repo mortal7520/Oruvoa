@@ -38,12 +38,48 @@ def _wm(p: Path, blk: str, bak: Optional[Path]) -> str:
  p.write_text(upsert_marked_block(p.read_text("utf-8-sig") if p.is_file() else "", blk), "utf-8"); return str(p)
 def _ws(p: Path) -> str:
  p.parent.mkdir(parents=True, exist_ok=True); p.write_text(SKILL_MD, "utf-8"); return str(p)
+def _strip_toml_comment(line: str) -> str:
+ in_sq = False
+ in_dq = False
+ esc = False
+ for idx, ch in enumerate(line):
+  if esc:
+   esc = False; continue
+  if in_dq:
+   if ch == "\\":
+    esc = True
+   elif ch == '"':
+    in_dq = False
+  elif in_sq:
+   if ch == "'":
+    in_sq = False
+  else:
+   if ch == '"':
+    in_dq = True
+   elif ch == "'":
+    in_sq = True
+   elif ch == "#":
+    return line[:idx].rstrip()
+ return line.rstrip()
+
+def _parse_toml_header(line: str) -> Optional[str]:
+ s = _strip_toml_comment(line).strip()
+ if s.startswith("[[") and s.endswith("]]") and len(s) >= 4:
+  return s[2:-2].strip()
+ if s.startswith("[") and s.endswith("]") and len(s) >= 2:
+  return s[1:-1].strip()
+ return None
+
+def _norm_toml_header_key(hdr: str) -> str:
+ parts = [p.strip().strip('"').strip("'") for p in hdr.split(".") if p.strip()]
+ return ".".join(parts)
+
 def upsert_codex_toml_mcp(existing: str, entry: Mapping[str, Any]) -> str:
  out, skip = [], False
  for ln in existing.splitlines():
-  s = ln.strip()
-  if s.startswith("[") and s.endswith("]"):
-   skip = s[1:-1].strip() in ("mcp_servers.write-hub", "mcp_servers.write-hub.env")
+  hdr = _parse_toml_header(ln)
+  if hdr is not None:
+   skip = _norm_toml_header_key(hdr) in ("mcp_servers.write-hub", "mcp_servers.write-hub.env")
    if skip:
     continue
   if not skip:
@@ -51,8 +87,29 @@ def upsert_codex_toml_mcp(existing: str, entry: Mapping[str, Any]) -> str:
  while out and not out[-1].strip():
   out.pop()
  blk = ["", "[mcp_servers.write-hub]", f"command = {json.dumps(str(entry['command']), ensure_ascii=False)}", f"args = {json.dumps(list(entry['args']), ensure_ascii=False)}", "startup_timeout_sec = 30.0", "tool_timeout_sec = 120.0", "", "[mcp_servers.write-hub.env]", *[f"{k} = {json.dumps(str(v), ensure_ascii=False)}" for k, v in entry.get("env", {}).items()]]
- i = next((i for i, l in enumerate(out) if l.strip().startswith(("[windows]", "[projects."))), len(out))
- return "\n".join(out[:i] + blk + [""] + out[i:]).rstrip() + "\n"
+ i = next((i for i, l in enumerate(out) if (_parse_toml_header(l) or "").startswith(("windows", "projects."))), len(out))
+ result = "\n".join(out[:i] + blk + [""] + out[i:]).rstrip() + "\n"
+ # Semantic preservation check via stdlib tomllib (Python 3.11+): never silently drop unrelated TOML sections.
+ try:
+  import tomllib
+ except ImportError:
+  return result
+ if existing.strip():
+  try:
+   old_doc = tomllib.loads(existing)
+  except ValueError:
+   old_doc = None
+  new_doc = tomllib.loads(result)
+  if old_doc is not None:
+   for k, v in old_doc.items():
+    if k == "mcp_servers":
+     old_mcp = {mk: mv for mk, mv in (v or {}).items() if mk != "write-hub"} if isinstance(v, dict) else {}
+     new_mcp = {mk: mv for mk, mv in (new_doc.get("mcp_servers") or {}).items() if mk != "write-hub"}
+     if old_mcp != new_mcp:
+      raise ValueError("TOML sync aborted: unrelated mcp_servers entries would change.")
+    elif new_doc.get(k) != v:
+     raise ValueError(f"TOML sync aborted: unrelated section '{k}' would change.")
+ return result
 def _wj(p: Path, entry: Mapping[str, Any], bak: Optional[Path]) -> str:
  p.parent.mkdir(parents=True, exist_ok=True); d: Dict[str, Any] = {}
  if p.is_file():
@@ -137,7 +194,8 @@ def apply_sync(*, target: str, confirm: bool, python_exe: str, repo_dir: str, ho
   c = uh / ".claude"; upd.extend([_wj(uh / ".claude.json", entry, bak), _wm(c / "CLAUDE.md", blk, bak), _ws(c / "skills" / "write-hub" / "SKILL.md"), merge_claude_settings_hooks(c / "settings.json", python_exe, repo_dir, home_dir, bak)])
  if "codex" in ts:
   x, tp = uh / ".codex", uh / ".codex" / "config.toml"; x.mkdir(parents=True, exist_ok=True); _backup_file(tp, bak)
-  tp.write_text(upsert_codex_toml_mcp(tp.read_text("utf-8-sig") if tp.is_file() else "", entry), "utf-8")
+  rendered_toml = upsert_codex_toml_mcp(tp.read_text("utf-8-sig") if tp.is_file() else "", entry)
+  tmp_tp = tp.with_suffix(".toml.tmp"); tmp_tp.write_text(rendered_toml, "utf-8"); os.replace(tmp_tp, tp)
   upd.extend([str(tp), _wm(x / "AGENTS.md", blk, bak), _ws(x / "skills" / "write-hub" / "SKILL.md")])
  if "workspace" in ts:
   upd.extend(_wm(ws / "AGENTS.md", blk, bak) for ws in ([workspace_dir] if workspace_dir else []) + list(extra_workspaces or []) if ws and ws.is_dir())

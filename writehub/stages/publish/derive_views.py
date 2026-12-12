@@ -156,15 +156,34 @@ def build_syndication_feeds(
     *,
     site_title: str = "WriteHub Feed",
     site_url: str = "https://example.com",
+    site_author: str = "WriteHub",
 ) -> Dict[str, Any]:
-    """Emit zero-dependency RSS 2.0 XML, Atom 1.0 XML & JSON Feed 1.1 with XML/URL hygiene."""
+    """Emit zero-dependency spec-valid RSS 2.0 (RFC 822 pubDate), Atom 1.0 (RFC 4287 author) & JSON Feed 1.1."""
     import datetime as _dt
+    import email.utils as _email_utils
     import json
 
-    now_iso = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_dt = _dt.datetime.now(_dt.timezone.utc)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _parse_dt(raw: str) -> _dt.datetime:
+        s = (raw or "").strip()
+        if not s:
+            return now_dt
+        try:
+            parsed = _dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=_dt.timezone.utc)
+        except ValueError:
+            try:
+                parsed = _email_utils.parsedate_to_datetime(s)
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=_dt.timezone.utc)
+            except (TypeError, ValueError):
+                return now_dt
+
     raw_base = (site_url or "https://example.com").strip().rstrip("/")
     base = raw_base if raw_base.startswith(("https://", "http://")) else "https://example.com"
     stitle = clean_xml_text(site_title or "WriteHub Feed")
+    sauthor = clean_xml_text(site_author or "WriteHub") or "WriteHub"
     rss_items: List[str] = []
     atom_entries: List[str] = []
     jf_items: List[Dict[str, Any]] = []
@@ -173,14 +192,28 @@ def build_syndication_feeds(
         cand_u = str(it.get("url") or f"{base}/post-{idx}").strip()
         url = cand_u if cand_u.startswith(("https://", "http://")) else f"{base}/post-{idx}"
         summary = clean_xml_text(str(it.get("summary") or it.get("content") or "")[:400])
-        dt = clean_xml_text(str(it.get("date") or now_iso))
-        rss_items.append(f"  <item><title>{html.escape(t)}</title><link>{html.escape(url)}</link><guid>{html.escape(url)}</guid><pubDate>{html.escape(dt)}</pubDate><description>{html.escape(summary)}</description></item>")
-        atom_entries.append(f"  <entry><id>{html.escape(url)}</id><title>{html.escape(t)}</title><link href=\"{html.escape(url, quote=True)}\"/><updated>{html.escape(dt)}</updated><summary>{html.escape(summary)}</summary></entry>")
-        jf_items.append({"id": url, "url": url, "title": t, "content_text": summary, "date_published": dt})
+        item_dt = _parse_dt(str(it.get("date") or ""))
+        dt_iso = item_dt.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        dt_rfc822 = _email_utils.format_datetime(item_dt.astimezone(_dt.timezone.utc), usegmt=True)
+        iauthor = clean_xml_text(str(it.get("author") or sauthor)) or sauthor
+        rss_items.append(
+            f"  <item><title>{html.escape(t)}</title><link>{html.escape(url)}</link><guid>{html.escape(url)}</guid>"
+            f"<pubDate>{html.escape(dt_rfc822)}</pubDate><description>{html.escape(summary)}</description></item>"
+        )
+        atom_entries.append(
+            f"  <entry><id>{html.escape(url)}</id><title>{html.escape(t)}</title><author><name>{html.escape(iauthor)}</name></author>"
+            f"<link href=\"{html.escape(url, quote=True)}\"/><updated>{html.escape(dt_iso)}</updated><summary>{html.escape(summary)}</summary></entry>"
+        )
+        jf_items.append({"id": url, "url": url, "title": t, "authors": [{"name": iauthor}], "content_text": summary, "date_published": dt_iso})
 
     rss = f'<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n  <title>{html.escape(stitle)}</title><link>{html.escape(base)}</link><description>{html.escape(stitle)}</description>\n' + "\n".join(rss_items) + "\n</channel></rss>\n"
-    atom = f'<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom">\n  <id>{html.escape(base)}/</id><title>{html.escape(stitle)}</title><updated>{now_iso}</updated>\n' + "\n".join(atom_entries) + "\n</feed>\n"
-    jf = json.dumps({"version": "https://jsonfeed.org/version/1.1", "title": stitle, "home_page_url": base, "items": jf_items}, ensure_ascii=False, indent=2)
+    atom = (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom">\n'
+        f'  <id>{html.escape(base)}/</id><title>{html.escape(stitle)}</title><author><name>{html.escape(sauthor)}</name></author><updated>{now_iso}</updated>\n'
+        + "\n".join(atom_entries)
+        + "\n</feed>\n"
+    )
+    jf = json.dumps({"version": "https://jsonfeed.org/version/1.1", "title": stitle, "home_page_url": base, "authors": [{"name": sauthor}], "items": jf_items}, ensure_ascii=False, indent=2)
     return {"ok": True, "items_count": len(jf_items), "rss_xml": rss, "atom_xml": atom, "json_feed": jf}
 
 

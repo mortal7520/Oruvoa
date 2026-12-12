@@ -118,8 +118,12 @@
 
       <section class="stage-pane hidden" data-stage-pane="truth">
         <div class="evidence-box">
-          <label for="evidenceInput">Grounded Evidence / BibTeX / DOIs</label>
-          <textarea id="evidenceInput" rows="3" placeholder="Paste verified facts, BibTeX, or DOIs (10.xxxx/...) — or leave blank to query local KB..."></textarea>
+          <label for="evidenceInput">Grounded Evidence (Facts / Numbers / Excerpts)</label>
+          <textarea id="evidenceInput" rows="2" placeholder="Paste verified facts or excerpts — or leave blank to query local KB..."></textarea>
+        </div>
+        <div class="evidence-box">
+          <label for="bibInput">References / BibTeX / DOIs (Optional)</label>
+          <textarea id="bibInput" rows="2" placeholder="Paste BibTeX entries or DOIs (10.xxxx/...) for citation audit..."></textarea>
         </div>
         <div class="tool-grid">
           <button type="button" data-action="audit" class="tool-btn">Full Audit + Provenance</button>

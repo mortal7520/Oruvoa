@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ...connectors.registry import find_binary, run_subprocess
-from ...kernel.manifest import is_module_enabled, load_local_resources, resolve_home_dir
-from ...kernel.store import WriteHubStore
+from ...kernel.manifest import get_slot_provider, is_module_enabled, load_local_resources, resolve_home_dir
+from ...kernel.store import WriteHubStore, kb_root_id, write_kb_note_atomic
 
 _WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]")
 _INCLUDE_RE = re.compile(r"\{\{include:([^\}\r\n]+)\}\}")
@@ -46,81 +46,58 @@ def ingest_note(
     """Write a plain Obsidian-compatible Markdown note, update index.md & index into SQLite FTS5."""
     if not is_module_enabled("stages.knowledge"):
         return {"ok": False, "status": "module_detached", "module": "stages.knowledge", "error": "stages.knowledge is detached"}
-    root = Path(kb_dir).resolve()
-    target_dir = (root / subdir).resolve()
-    if root not in target_dir.parents and target_dir != root:
-        raise ValueError("subdir escapes kb_dir")
-    target_dir.mkdir(parents=True, exist_ok=True)
-    slug = _slug(title)
-    now_iso = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    sha = hashlib.sha256((content or "").encode("utf-8")).hexdigest()[:16]
-    note_path = target_dir / f"{slug}.md"
-    if note_path.is_file():
-        old_raw = note_path.read_text(encoding="utf-8", errors="replace")
-        if f"sha256: {sha}" not in old_raw:
-            slug = f"{slug}-{sha[:6]}"
-            note_path = target_dir / f"{slug}.md"
-    clean_title = re.sub(r"[\r\n]+", " ", title or "Note").strip()
-    clean_url = re.sub(r"[\r\n]+", " ", source_url or "").strip()
-    tag_s = ", ".join(dict.fromkeys(re.sub(r"[\r\n]+", " ", str(t)).strip() for t in tags if str(t).strip()))
-    fm = [
-        "---",
-        f'title: "{clean_title.replace(chr(34), chr(39))}"',
-        f"source_url: {clean_url}",
-        f"extractor: {extractor}",
-        f"updated_at: {now_iso}",
-        f"sha256: {sha}",
-        f"tags: [{tag_s}]",
-        "---",
-        "",
-        f"# {clean_title}",
-        "",
-        (content or "").strip(),
-        "",
-    ]
-    body = "\n".join(fm)
-    note_path.write_text(body, encoding="utf-8", newline="\n")
-    rel = note_path.relative_to(root).as_posix()
-    idx_path = root / "index.md"
-    line = f"- [[{slug}]] (`{rel}`) - {clean_title}"
-    existing = idx_path.read_text(encoding="utf-8") if idx_path.is_file() else "# Knowledge Base Index\n\n"
-    if f"- [[{slug}]] (" not in existing:
-        tmp_idx = root / f".index.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-        tmp_idx.write_text(existing.rstrip() + "\n" + line + "\n", encoding="utf-8", newline="\n")
-        os.replace(tmp_idx, idx_path)
-    if store is not None:
-        store.upsert_kb_note(rel, slug, title, content or "", source_url=source_url, sha256=sha)
-    return {"ok": True, "slug": slug, "path": str(note_path), "rel_path": rel, "sha256": sha}
+    return write_kb_note_atomic(
+        kb_dir,
+        title=title,
+        content=content,
+        source_url=source_url,
+        tags=tags,
+        subdir=subdir,
+        extractor=extractor,
+        store=store,
+    )
 
 
 def reindex_kb(kb_dir: Path, store: WriteHubStore) -> Dict[str, Any]:
-    """Index all Markdown files under kb_dir into SQLite FTS5 for O(1) claim/query retrieval."""
+    """Index all Markdown files under kb_dir into SQLite FTS5 and prune deleted/renamed notes."""
+    if not is_module_enabled("stages.knowledge"):
+        return {"ok": False, "status": "module_detached", "module": "stages.knowledge", "indexed": 0, "pruned": 0, "error": "stages.knowledge is detached"}
     root = Path(kb_dir).resolve()
+    kid = kb_root_id(root)
     if not root.is_dir():
-        return {"ok": True, "indexed": 0}
+        pruned = store.prune_kb_notes(set(), kb_id=kid)
+        store.rebuild_kb_fts()
+        return {"ok": True, "kb_dir": str(root), "indexed": 0, "pruned": pruned}
     count = 0
+    seen_rels: Set[str] = set()
     for fp in sorted(root.rglob("*.md")):
         rel_parts = fp.relative_to(root).parts
         if fp.name.lower() == "index.md" or any(p.startswith(".") for p in rel_parts):
             continue
         raw = fp.read_text(encoding="utf-8", errors="replace")
         rel = fp.relative_to(root).as_posix()
+        seen_rels.add(rel)
         title = next((ln.lstrip("# ").strip() for ln in raw.splitlines() if ln.strip().startswith("# ")), fp.stem)
         m_url = re.search(r"(?m)^source_url:\s*(.*)$", raw)
         sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-        store.upsert_kb_note(rel, fp.stem, title, raw, source_url=m_url.group(1).strip() if m_url else "", sha256=sha, rebuild_fts=False)
+        store.upsert_kb_note(rel, fp.stem, title, raw, source_url=m_url.group(1).strip() if m_url else "", sha256=sha, kb_id=kid, rebuild_fts=False)
         count += 1
-    if count > 0:
-        store.rebuild_kb_fts()
-    return {"ok": True, "kb_dir": str(root), "indexed": count}
+    pruned = store.prune_kb_notes(seen_rels, kb_id=kid)
+    store.rebuild_kb_fts()
+    return {"ok": True, "kb_dir": str(root), "indexed": count, "pruned": pruned}
 
 
 def query_kb(kb_dir: Path, query: str, *, limit: int = 6, store: Optional[WriteHubStore] = None, use_qmd: bool = False) -> Dict[str, Any]:
-    """Search KB via optional tobi/qmd hybrid search, SQLite FTS5, or bounded CJK+Latin scan."""
+    """Search KB honoring the declarative kb_search slot (fts5+qmd | fts5-only | scan-only | disabled)."""
     if not is_module_enabled("stages.knowledge"):
         return {"ok": False, "status": "module_detached", "module": "stages.knowledge", "query": query, "hits": [], "error": "stages.knowledge is detached"}
+    slot = get_slot_provider("kb_search")
+    if slot == "disabled":
+        return {"ok": True, "backend": "disabled", "query": query, "hits": []}
     q_clean = (query or "").strip()
-    if use_qmd and q_clean and not q_clean.startswith("-") and (qmd := find_binary("qmd")):
+    root = Path(kb_dir).resolve()
+    kid = kb_root_id(root)
+    if slot == "fts5+qmd" and use_qmd and q_clean and not q_clean.startswith("-") and (qmd := find_binary("qmd")):
         res = run_subprocess([qmd, "search", "--json", "-n", str(max(1, int(limit))), "--", q_clean], timeout_sec=12.0)
         if res["status"] == "ok" and res["stdout"].strip():
             import json
@@ -130,11 +107,10 @@ def query_kb(kb_dir: Path, query: str, *, limit: int = 6, store: Optional[WriteH
                     return {"ok": True, "backend": "qmd_hybrid", "query": query, "hits": parsed[: max(1, int(limit))]}
             except ValueError:
                 pass
-    if store is not None:
-        fts_hits = store.search_kb_fts(query, limit=limit)
+    if slot != "scan-only" and store is not None:
+        fts_hits = store.search_kb_fts(query, limit=limit, kb_id=kid)
         if fts_hits:
             return {"ok": True, "backend": "sqlite_fts5", "query": query, "hits": fts_hits}
-    root = Path(kb_dir).resolve()
     if not root.is_dir():
         return {"ok": True, "backend": "empty", "query": query, "hits": []}
     tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9_'-]{2,}|[\u4e00-\u9fff]{2,}", query or "")]
@@ -206,6 +182,7 @@ def expand_partials(text: str, kb_dir: Path, *, _seen: Optional[Set[Path]] = Non
     budget = _budget if _budget is not None else [2 * 1024 * 1024]
     included: List[str] = []
     missing: List[str] = []
+    cycles: List[str] = []
     err_msg = ""
 
     def _sub(m: re.Match[str]) -> str:
@@ -217,10 +194,15 @@ def expand_partials(text: str, kb_dir: Path, *, _seen: Optional[Set[Path]] = Non
         if root not in cand.parents or not cand.is_file():
             missing.append(rel)
             return m.group(0)
+        rel_norm = cand.relative_to(root).as_posix()
         if cand in seen:
+            cycles.append(rel_norm)
             return m.group(0)
-        included.append(cand.relative_to(root).as_posix())
+        included.append(rel_norm)
         sub_res = expand_partials(cand.read_text(encoding="utf-8", errors="replace").strip(), root, _seen=seen | {cand}, _depth=_depth + 1, _budget=budget)
+        included.extend(x for x in (sub_res.get("included") or []) if x not in included)
+        missing.extend(x for x in (sub_res.get("missing") or []) if x not in missing)
+        cycles.extend(x for x in (sub_res.get("cycles") or []) if x not in cycles)
         if sub_res.get("error"):
             err_msg = str(sub_res["error"])
             return m.group(0)
@@ -233,8 +215,10 @@ def expand_partials(text: str, kb_dir: Path, *, _seen: Optional[Set[Path]] = Non
 
     expanded = _INCLUDE_RE.sub(_sub, text or "")
     if err_msg:
-        return {"ok": False, "error": err_msg, "text": "", "included": included, "missing": missing}
-    return {"ok": not missing, "text": expanded, "included": included, "missing": missing}
+        return {"ok": False, "error": err_msg, "text": "", "included": included, "missing": missing, "cycles": cycles}
+    if cycles:
+        return {"ok": False, "error": f"include_cycle: {', '.join(cycles)}", "text": expanded, "included": included, "missing": missing, "cycles": cycles}
+    return {"ok": not missing, "text": expanded, "included": included, "missing": missing, "cycles": cycles}
 
 
 def expand_human_anchors(anchors_markdown: str, kb_dir: Path, *, store: Optional[WriteHubStore] = None) -> Dict[str, Any]:

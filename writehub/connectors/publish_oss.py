@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from ..kernel.doc import clean_xml_text, strip_frontmatter
+from ..kernel.doc import clean_xml_text, iter_markdown_blocks, strip_frontmatter
 from ..kernel.manifest import get_slot_provider, is_module_enabled
 from .registry import find_binary, run_subprocess, validate_safe_token
 
@@ -24,14 +24,14 @@ _LATEX_MATH_CMD_MAP: Dict[str, str] = {
     "Lambda": "Lambda", "Xi": "Xi", "Pi": "Pi", "Sigma": "Sigma", "Phi": "Phi", "Psi": "Psi", "Omega": "Omega",
     "times": "times", "cdot": "dot.op", "pm": "plus.minus", "mp": "minus.plus",
     "le": "<=", "leq": "<=", "ge": ">=", "geq": ">=", "neq": "!=", "ne": "!=",
-    "approx": "approx", "equiv": "equiv", "infty": "infinity", "partial": "diff", "nabla": "nabla",
+    "approx": "approx", "equiv": "equiv", "infty": "infinity", "partial": "partial", "nabla": "nabla",
     "sum": "sum", "prod": "product", "int": "integral", "to": "->", "rightarrow": "->", "leftarrow": "<-",
     "Rightarrow": "=>", "forall": "forall", "exists": "exists", "in": "in", "notin": "in.not",
-    "subset": "subset", "subseteq": "subset.eq", "cup": "union", "cap": "sect",
+    "subset": "subset", "subseteq": "subset.eq", "cup": "union", "cap": "inter",
     "sin": "sin", "cos": "cos", "tan": "tan", "log": "log", "ln": "ln", "exp": "exp",
     "lim": "lim", "max": "max", "min": "min", "sup": "sup", "inf": "inf", "det": "det",
 }
-_TYPST_KNOWN_MATH_WORDS = frozenset(_LATEX_MATH_CMD_MAP.values()) | frozenset({"sqrt", "frac", "dif", "diff", "vec", "hat", "bar", "dot", "tilde", "bold", "italic", "upright", "cal", "bb"})
+_TYPST_KNOWN_MATH_WORDS = frozenset(_LATEX_MATH_CMD_MAP.values()) | frozenset({"sqrt", "frac", "dif", "partial", "inter", "vec", "hat", "bar", "dot", "tilde", "bold", "italic", "upright", "cal", "bb"})
 
 
 def _latex_math_to_typst(expr: str, *, display: bool = False) -> str:
@@ -135,12 +135,8 @@ def _md_inline_to_typst(raw: str) -> str:
     return "".join(out)
 
 
-def _md_table_to_typst(blk: str) -> Optional[str]:
-    rows = [ln.strip() for ln in blk.splitlines() if ln.strip().startswith("|") and ln.strip().endswith("|")]
-    if len(rows) < 2:
-        return None
-    parsed = [[c.strip() for c in r.strip("|").split("|")] for r in rows]
-    parsed = [r for r in parsed if not all(re.fullmatch(r":?-{2,}:?", c or "-") for c in r)]
+def _md_table_to_typst(headers: List[str], rows: List[List[str]]) -> Optional[str]:
+    parsed = [headers] + rows
     if not parsed:
         return None
     ncols = max(len(r) for r in parsed)
@@ -164,43 +160,35 @@ def markdown_to_typst(
         lines.append(f'#let data = json("{data_filename}")')
     lines.extend(["", f"= {_esc_typst(title)}", ""])
     body = strip_frontmatter(markdown_text or "").strip()
-    for blk in re.split(r"\n\s*\n+", body):
-        s = blk.strip()
-        if not s:
-            continue
-        if s.startswith("### "):
-            lines.append(f"=== {_esc_typst(s[4:].strip())}\n")
-        elif s.startswith("## "):
-            lines.append(f"== {_esc_typst(s[3:].strip())}\n")
-        elif s.startswith("# "):
-            ht = s[2:].strip()
-            if ht != (title or "").strip():
-                lines.append(f"= {_esc_typst(ht)}\n")
-        elif s.startswith("```"):
-            lns = s.splitlines()
-            lang = re.sub(r"[^A-Za-z0-9_+-]", "", lns[0][3:].strip())
-            body_lns = lns[1:-1] if len(lns) >= 2 and lns[-1].strip().startswith("```") else lns[1:]
-            inner = "\n".join(body_lns)
+    for blk in iter_markdown_blocks(body):
+        kind = blk["kind"]
+        if kind == "heading":
+            lvl = int(blk["level"])
+            ht = blk["text"].strip()
+            if lvl == 1 and ht == (title or "").strip():
+                continue
+            lines.append(f"{'=' * min(6, max(1, lvl))} {_esc_typst(ht)}\n")
+        elif kind == "code":
+            lang = re.sub(r"[^A-Za-z0-9_+-]", "", blk.get("lang", ""))
+            inner = blk["content"]
             fence = "`" * (max((len(m.group(0)) for m in re.finditer(r"`+", inner)), default=2) + 1)
             lines.append(f"{fence}{lang}\n{inner}\n{fence}\n")
-        elif s.startswith("|") and (tbl := _md_table_to_typst(s)):
-            lines.append(tbl)
-        elif all(re.match(r"^(?:[-*]|\d+\.)\s+", ln.strip()) for ln in s.splitlines() if ln.strip()):
-            num_re = re.compile(r"^\d+\.\s+")
-            for ln in s.splitlines():
-                st = ln.strip()
-                if num_re.match(st):
-                    lines.append("+ " + _md_inline_to_typst(num_re.sub("", st)))
-                else:
-                    lines.append("- " + _md_inline_to_typst(st[2:].strip()))
+        elif kind == "table":
+            tbl = _md_table_to_typst(blk["headers"], blk["rows"])
+            if tbl:
+                lines.append(tbl)
+        elif kind == "list":
+            prefix = "+ " if blk.get("ordered") else "- "
+            for item in blk["items"]:
+                lines.append(prefix + _md_inline_to_typst(item))
             lines.append("")
-        elif s.startswith("$$") and s.endswith("$$") and len(s) > 4:
-            lines.append(_latex_math_to_typst(s[2:-2], display=True) + "\n")
-        elif s.startswith(">"):
-            q = " ".join(ln.lstrip("> ").strip() for ln in s.splitlines())
+        elif kind == "math":
+            lines.append(_latex_math_to_typst(blk["content"], display=True) + "\n")
+        elif kind == "blockquote":
+            q = " ".join(blk["lines"])
             lines.append(f'#block(inset: 10pt, stroke: (left: 2pt + rgb("#B85A3A")), fill: rgb("#FAF8F4"))[{_md_inline_to_typst(q)}]\n')
         else:
-            lines.append(_md_inline_to_typst(s) + "\n")
+            lines.append(_md_inline_to_typst(blk["text"]) + "\n")
     if bib_filename:
         csl = bib_style if bib_style in _TYPST_CSL_STYLES else "ieee"
         lines.append(f'\n#bibliography("{bib_filename}", style: "{csl}")\n')
@@ -236,37 +224,71 @@ def compile_typst(
     if not exe:
         return {"ok": False, "status": "unavailable", "engine": "typst", "template": template, "compiled": False, "typst_source": typ_src, "error": "typst binary not installed"}
 
+    import os
+    import shutil
+
+    target_out = Path(out_path).resolve() if out_path is not None else None
     with tempfile.TemporaryDirectory() as tmp:
-        in_f = Path(tmp) / "doc.typ"
+        tmp_root = Path(tmp)
+        in_f = tmp_root / "doc.typ"
         if has_bib:
-            (Path(tmp) / "refs.bib").write_text(bib_text, encoding="utf-8", newline="")
+            (tmp_root / "refs.bib").write_text(bib_text, encoding="utf-8", newline="")
         if has_data:
-            (Path(tmp) / "data.json").write_text(data_json, encoding="utf-8", newline="")
-        out_f = out_path if out_path is not None else (Path(tmp) / ("doc-{p}.svg" if norm_fmt == "svg" else "doc.pdf"))
-        if norm_fmt == "svg" and "{p}" not in out_f.name and "{0p}" not in out_f.name:
-            out_f = out_f.with_name(f"{out_f.stem}-{{p}}{out_f.suffix}")
-        out_f.parent.mkdir(parents=True, exist_ok=True)
-        in_f.write_text(typ_src, encoding="utf-8")
-        res = run_subprocess([exe, "compile", "--root", tmp, str(in_f), str(out_f)], cwd=Path(tmp), timeout_sec=25.0)
+            (tmp_root / "data.json").write_text(data_json, encoding="utf-8", newline="")
+        stage_dir = tmp_root / "_out"
+        stage_dir.mkdir(parents=True, exist_ok=True)
         if norm_fmt == "svg":
-            svg_pages = sorted(out_f.parent.glob(out_f.name.replace("{p}", "*").replace("{0p}", "*")), key=lambda p: (int(m.group(1)) if (m := re.search(r"(\d+)(?=\.svg$)", p.name)) else 0, p.name))
+            tpl_name = target_out.name if target_out is not None else "doc-{p}.svg"
+            if "{p}" not in tpl_name and "{0p}" not in tpl_name:
+                p_obj = Path(tpl_name)
+                tpl_name = f"{p_obj.stem}-{{p}}{p_obj.suffix or '.svg'}"
+            stage_out = stage_dir / tpl_name
+        else:
+            stage_out = stage_dir / "doc.pdf"
+        in_f.write_text(typ_src, encoding="utf-8")
+        res = run_subprocess([exe, "compile", "--root", tmp, str(in_f), str(stage_out)], cwd=tmp_root, timeout_sec=25.0)
+        if norm_fmt == "svg":
+            svg_pages = sorted(stage_dir.glob("*.svg"), key=lambda p: (int(m.group(1)) if (m := re.search(r"(\d+)(?=\.svg$)", p.name)) else 0, p.name))
             if res["status"] != "ok" or not svg_pages:
                 return {"ok": False, "status": res["status"], "engine": "typst", "template": template, "compiled": False, "typst_source": typ_src, "error": (res["stderr"] or res["stdout"]).strip()[:400]}
             pages_b64 = [base64.b64encode(p.read_bytes()).decode("ascii") for p in svg_pages]
-            raw = svg_pages[0].read_bytes()
+            delivered_paths: List[str] = []
+            if target_out is not None:
+                target_out.parent.mkdir(parents=True, exist_ok=True)
+                # Remove stale pages matching this template before delivering fresh run pages.
+                glob_pat = tpl_name.replace("{p}", "*").replace("{0p}", "*")
+                for stale in target_out.parent.glob(glob_pat):
+                    if stale.is_file():
+                        try:
+                            stale.unlink()
+                        except OSError:
+                            pass
+                for p in svg_pages:
+                    dst = target_out.parent / p.name
+                    tmp_dst = target_out.parent / f".{p.name}.{os.getpid()}.tmp"
+                    shutil.copyfile(p, tmp_dst)
+                    os.replace(tmp_dst, dst)
+                    delivered_paths.append(str(dst))
             return {
                 "ok": True, "status": "ok", "engine": "typst", "upstream": "typst/typst", "license": "Apache-2.0",
                 "template": template, "format": "svg", "compiled": True, "pages_count": len(svg_pages),
                 "byte_length": sum(p.stat().st_size for p in svg_pages),
-                "out_path": str(svg_pages[0]) if out_path else "", "content_base64": pages_b64[0], "pages_base64": pages_b64,
+                "out_path": delivered_paths[0] if delivered_paths else "",
+                "out_paths": delivered_paths,
+                "content_base64": pages_b64[0], "pages_base64": pages_b64,
             }
-        if res["status"] != "ok" or not out_f.is_file():
+        if res["status"] != "ok" or not stage_out.is_file():
             return {"ok": False, "status": res["status"], "engine": "typst", "template": template, "compiled": False, "typst_source": typ_src, "error": (res["stderr"] or res["stdout"]).strip()[:400]}
-        raw = out_f.read_bytes()
+        raw = stage_out.read_bytes()
+        if target_out is not None:
+            target_out.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst = target_out.parent / f".{target_out.name}.{os.getpid()}.tmp"
+            tmp_dst.write_bytes(raw)
+            os.replace(tmp_dst, target_out)
         return {
             "ok": True, "status": "ok", "engine": "typst", "upstream": "typst/typst", "license": "Apache-2.0",
             "template": template, "format": norm_fmt, "compiled": True, "byte_length": len(raw),
-            "out_path": str(out_path) if out_path else "", "content_base64": base64.b64encode(raw).decode("ascii"),
+            "out_path": str(target_out) if target_out else "", "content_base64": base64.b64encode(raw).decode("ascii"),
         }
 
 
@@ -287,13 +309,15 @@ def compile_marp(
     src = markdown_text or ""
     if not re.match(r"\A---\r?\n[\s\S]*?\nmarp\s*:", src):
         src = f"---\nmarp: true\ntheme: {safe_theme}\npaginate: true\n---\n\n{src}"
+    import os
+
     ext_map = {"html": "html", "pptx": "pptx", "pdf": "pdf", "notes": "txt", "png": "png"}
+    target_out = Path(out_path).resolve() if out_path is not None else None
     with tempfile.TemporaryDirectory() as tmp:
         in_md = Path(tmp) / "deck.md"
-        out_f = out_path if out_path is not None else (Path(tmp) / f"deck.{ext_map[norm_fmt]}")
-        out_f.parent.mkdir(parents=True, exist_ok=True)
+        stage_out = Path(tmp) / f"deck.{ext_map[norm_fmt]}"
         in_md.write_text(src, encoding="utf-8")
-        cmd = [exe, "--no-config", "--no-stdin", str(in_md), "-o", str(out_f)]
+        cmd = [exe, "--no-config", "--no-stdin", str(in_md), "-o", str(stage_out)]
         if allow_local_files:
             cmd.append("--allow-local-files")
         if title:
@@ -311,12 +335,17 @@ def compile_marp(
         elif norm_fmt == "png":
             cmd.extend(["--image", "png"])
         res = run_subprocess(cmd, timeout_sec=45.0)
-        if res["status"] != "ok" or not out_f.is_file():
+        if res["status"] != "ok" or not stage_out.is_file():
             return {"ok": False, "status": res["status"], "engine": "marp-cli", "available": True, "error": (res["stderr"] or res["stdout"]).strip()[:400]}
-        raw = out_f.read_bytes()
+        raw = stage_out.read_bytes()
+        if target_out is not None:
+            target_out.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst = target_out.parent / f".{target_out.name}.{os.getpid()}.tmp"
+            tmp_dst.write_bytes(raw)
+            os.replace(tmp_dst, target_out)
         return {
             "ok": True, "status": "ok", "engine": "marp-cli", "upstream": "marp-team/marp-cli", "license": "MIT",
-            "theme": theme, "format": norm_fmt, "byte_length": len(raw), "out_path": str(out_path) if out_path else "",
+            "theme": theme, "format": norm_fmt, "byte_length": len(raw), "out_path": str(target_out) if target_out else "",
             "html": raw.decode("utf-8", errors="replace") if norm_fmt in ("html", "notes") else "",
             "content_base64": base64.b64encode(raw).decode("ascii") if norm_fmt not in ("html", "notes") else "",
         }
@@ -415,23 +444,30 @@ def compile_afterwriting(
     exe = find_binary("afterwriting") or find_binary("awc")
     if not exe:
         return {"ok": False, "status": "unavailable", "engine": "afterwriting", "available": False, "error": "afterwriting CLI not installed"}
+    import os
+
+    target_out = Path(out_pdf).resolve() if out_pdf is not None else None
     with tempfile.TemporaryDirectory() as tmp:
         in_f = Path(tmp) / "script.fountain"
-        out_f = out_pdf if out_pdf is not None else (Path(tmp) / "script.pdf")
-        out_f.parent.mkdir(parents=True, exist_ok=True)
+        stage_out = Path(tmp) / "script.pdf"
         in_f.write_text(fountain_text or "", encoding="utf-8")
         safe_sn = validate_safe_token(scene_numbers, default="none")
         cmd = [
-            exe, "--source", str(in_f), "--pdf", str(out_f), "--overwrite",
+            exe, "--source", str(in_f), "--pdf", str(stage_out), "--overwrite",
             "--setting", f"print_title_page={'true' if title_page else 'false'}",
             "--setting", f"show_page_numbers={'true' if page_numbers else 'false'}",
             "--setting", f"scenes_numbers={safe_sn}",
         ]
         res = run_subprocess(cmd, timeout_sec=35.0)
-        if res["status"] != "ok" or not out_f.is_file():
+        if res["status"] != "ok" or not stage_out.is_file():
             return {"ok": False, "status": res["status"], "engine": "afterwriting", "available": True, "error": (res["stderr"] or res["stdout"]).strip()[:400]}
-        raw = out_f.read_bytes()
-        return {"ok": True, "status": "ok", "engine": "afterwriting", "upstream": "ifrost/afterwriting-labs", "license": "MIT", "byte_length": len(raw), "out_path": str(out_pdf) if out_pdf else "", "pdf_base64": base64.b64encode(raw).decode("ascii")}
+        raw = stage_out.read_bytes()
+        if target_out is not None:
+            target_out.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst = target_out.parent / f".{target_out.name}.{os.getpid()}.tmp"
+            tmp_dst.write_bytes(raw)
+            os.replace(tmp_dst, target_out)
+        return {"ok": True, "status": "ok", "engine": "afterwriting", "upstream": "ifrost/afterwriting-labs", "license": "MIT", "byte_length": len(raw), "out_path": str(target_out) if target_out else "", "pdf_base64": base64.b64encode(raw).decode("ascii")}
 
 
 __all__ = [

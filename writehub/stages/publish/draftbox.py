@@ -17,6 +17,7 @@ from ... import __version__
 from ...connectors.ecosystem import run_local_cli_gated
 from ...connectors.publish_oss import render_wenyan
 from ...connectors.registry import find_binary, run_subprocess
+from ...kernel.doc import is_gfm_table_sep, parse_gfm_table_row
 from ...kernel.manifest import is_module_enabled
 
 TARGETS = ("wechat_clipboard", "gmail_draft", "feishu_tsv", "cf_pages_bundle", "notebooklm_pack", "substack_ghost_md")
@@ -58,6 +59,15 @@ def copy_cf_html_win32(cf_html_bytes: bytes) -> Tuple[bool, str]:
         u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
         u32.SetClipboardData.restype = wintypes.HANDLE
         u32.CloseClipboard.restype = wintypes.BOOL
+        u32.CreateWindowExW.argtypes = [
+            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+        ]
+        u32.CreateWindowExW.restype = wintypes.HWND
+        u32.DestroyWindow.argtypes = [wintypes.HWND]
+        u32.DestroyWindow.restype = wintypes.BOOL
+        k32.GetConsoleWindow.restype = wintypes.HWND
         k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
         k32.GlobalAlloc.restype = wintypes.HGLOBAL
         k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
@@ -68,26 +78,46 @@ def copy_cf_html_win32(cf_html_bytes: bytes) -> Tuple[bool, str]:
         k32.GlobalFree.restype = wintypes.HGLOBAL
 
         fmt = u32.RegisterClipboardFormatW("HTML Format")
+        if not fmt:
+            return False, "RegisterClipboardFormatW failed."
+        # Win32 requires a valid non-NULL HWND owner for OpenClipboard before EmptyClipboard + SetClipboardData.
+        created_hwnd = None
+        hwnd = k32.GetConsoleWindow()
+        if not hwnd:
+            hwnd = u32.CreateWindowExW(0, "STATIC", "WriteHubClipboard", 0, 0, 0, 0, 0, None, None, None, None)
+            created_hwnd = hwnd
+        if not hwnd:
+            return False, "Unable to acquire valid Win32 clipboard owner HWND."
         raw = cf_html_bytes + b"\x00"
         hmem = k32.GlobalAlloc(0x0042, len(raw))
         if not hmem:
+            if created_hwnd:
+                u32.DestroyWindow(created_hwnd)
             return False, "GlobalAlloc failed."
         ptr = k32.GlobalLock(hmem)
         if not ptr:
             k32.GlobalFree(hmem)
+            if created_hwnd:
+                u32.DestroyWindow(created_hwnd)
             return False, "GlobalLock failed."
         ctypes.memmove(ptr, raw, len(raw))
         k32.GlobalUnlock(hmem)
-        if not u32.OpenClipboard(None):
-            k32.GlobalFree(hmem)
-            return False, "Clipboard is busy."
         try:
-            u32.EmptyClipboard()
-            if not u32.SetClipboardData(fmt, hmem):
+            if not u32.OpenClipboard(hwnd):
                 k32.GlobalFree(hmem)
-                return False, "SetClipboardData failed."
+                return False, "Clipboard is busy."
+            try:
+                if not u32.EmptyClipboard():
+                    k32.GlobalFree(hmem)
+                    return False, "EmptyClipboard failed."
+                if not u32.SetClipboardData(fmt, hmem):
+                    k32.GlobalFree(hmem)
+                    return False, "SetClipboardData failed."
+            finally:
+                u32.CloseClipboard()
         finally:
-            u32.CloseClipboard()
+            if created_hwnd:
+                u32.DestroyWindow(created_hwnd)
         return True, "Copied Win32 CF_HTML to clipboard; paste directly into WeChat MP editor."
     except Exception as exc:
         return False, f"Win32 CF_HTML copy failed: {exc}"
@@ -99,10 +129,9 @@ def export_feishu_tsv(markdown_text: str) -> str:
     for ln in (markdown_text or "").replace("\r\n", "\n").splitlines():
         st = ln.strip()
         if st.startswith("|") and st.endswith("|"):
-            cells = [c.strip() for c in st.strip("|").split("|")]
-            if all(re.fullmatch(r":?-{2,}:?", c or "-") for c in cells):
+            if is_gfm_table_sep(st):
                 continue
-            rows.append(cells)
+            rows.append(parse_gfm_table_row(st))
     if not rows:
         rows.append(["Section", "Item", "Details"])
         sec = "General"
@@ -147,13 +176,42 @@ def prepare_draftbox(
 
     if tgt == "wechat_clipboard":
         wy = render_wenyan(md, theme=wechat_theme)
-        frag = str(wy.get("html") or "")
+        frag = str(wy.get("html") or "").strip()
+        if not wy.get("ok") or not frag:
+            return {
+                "ok": False,
+                "status": str(wy.get("status") or "render_failed"),
+                "target": tgt,
+                "title": title,
+                "sha256": sha,
+                "human_review_required": True,
+                "auto_publish_forbidden": True,
+                "executed_local": False,
+                "error": str(wy.get("error") or "WeChat HTML rendering returned empty content."),
+                "files": [],
+                "written_paths": [],
+            }
         cf_bytes = build_cf_html(frag)
         files[f"{slug}.wechat.html"] = frag
         files[f"{slug}.cf_html.txt"] = cf_bytes.decode("utf-8", errors="replace")
         note = f"WeChat draft rendered via {wy.get('engine')}; review before publishing."
         if execute_local:
             executed, note = copy_cf_html_win32(cf_bytes)
+            if not executed:
+                return {
+                    "ok": False,
+                    "status": "clipboard_failed",
+                    "target": tgt,
+                    "title": title,
+                    "sha256": sha,
+                    "human_review_required": True,
+                    "auto_publish_forbidden": True,
+                    "executed_local": False,
+                    "error": note,
+                    "note": note,
+                    "files": list(files.keys()),
+                    "written_paths": [],
+                }
     elif tgt == "gmail_draft":
         subj = re.sub(r"[\r\n]+", " ", subject or clean_title).strip() or clean_title
         recip = re.sub(r"[\r\n\s]+", "", recipient or "").strip()
@@ -183,7 +241,21 @@ def prepare_draftbox(
     elif tgt == "cf_pages_bundle":
         from .derive_views import build_syndication_feeds
         wy = render_wenyan(md, theme=wechat_theme)
-        frag = str(wy.get("html") or "")
+        frag = str(wy.get("html") or "").strip()
+        if not wy.get("ok") or not frag:
+            return {
+                "ok": False,
+                "status": str(wy.get("status") or "render_failed"),
+                "target": tgt,
+                "title": title,
+                "sha256": sha,
+                "human_review_required": True,
+                "auto_publish_forbidden": True,
+                "executed_local": False,
+                "error": str(wy.get("error") or "CF Pages HTML rendering returned empty content."),
+                "files": [],
+                "written_paths": [],
+            }
         files["index.html"] = (
             f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{html.escape(title)}</title></head><body style='max-width:780px;margin:32px auto;padding:0 18px;'>{frag}</body></html>\n"
@@ -208,12 +280,22 @@ def prepare_draftbox(
 
     written: List[str] = []
     if out_dir is not None:
-        od = Path(out_dir)
+        od = Path(out_dir).resolve()
         od.mkdir(parents=True, exist_ok=True)
-        for name, content in files.items():
-            fp = od / name
-            fp.write_text(content, encoding="utf-8", newline="\n")
-            written.append(str(fp))
+        # Stage all artifacts in a sibling temporary directory and verify before atomic replacement.
+        with tempfile.TemporaryDirectory(dir=str(od), prefix=".writehub-stage-") as stage_dir:
+            staged: List[Tuple[Path, Path]] = []
+            for name, content in files.items():
+                sp = Path(stage_dir) / name
+                sp.parent.mkdir(parents=True, exist_ok=True)
+                sp.write_text(content, encoding="utf-8", newline="\n")
+                if sp.stat().st_size == 0 and content:
+                    raise IOError(f"Staged artifact {name} wrote zero bytes.")
+                staged.append((sp, od / name))
+            for sp, dst in staged:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(sp, dst)
+                written.append(str(dst))
         if execute_local and tgt == "cf_pages_bundle":
             gres = run_local_cli_gated("cloudflare_cli", "cf", ["pages", "deploy", str(od)], confirm=True, timeout_sec=45.0)
             executed = bool(gres.get("executed"))

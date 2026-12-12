@@ -42,6 +42,24 @@ def _safe_err(exc: Exception) -> str:
     return f"{type(exc).__name__}: {msg[:240]}"
 
 
+class _PayloadTooLargeError(ValueError):
+    """Raised when request body exceeds _MAX_BODY_BYTES."""
+
+
+class _LengthRequiredError(ValueError):
+    """Raised when request uses unsupported Transfer-Encoding without Content-Length."""
+
+
+def _read_exact(stream: Any, clen: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < clen:
+        chunk = stream.read(clen - len(buf))
+        if not chunk:
+            raise ValueError(f"Truncated request body: expected {clen} bytes, got {len(buf)}.")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def create_http_server(host: str = "127.0.0.1", port: int = 5292, *, with_store: bool = True, allow_remote: bool = False) -> ThreadingHTTPServer:
     """Create a hardened loopback WriteHub v9 HTTP server preserving /health, /api/health, Host/CSRF 403 & confined /mcp."""
     bind_host = (host or "127.0.0.1").strip()
@@ -118,12 +136,27 @@ def create_http_server(host: str = "127.0.0.1", port: int = 5292, *, with_store:
             self._send_bytes(status, raw, "application/json; charset=utf-8")
 
         def _read_json(self) -> Dict[str, Any]:
-            clen = int(self.headers.get("Content-Length") or "0")
-            if clen <= 0:
+            te = str(self.headers.get("Transfer-Encoding") or "").strip().lower()
+            if te:
+                raise _LengthRequiredError(f"Unsupported Transfer-Encoding '{te}'; send explicit Content-Length.")
+            raw_cl = self.headers.get("Content-Length")
+            if raw_cl is None or not str(raw_cl).strip():
+                return {}
+            try:
+                clen = int(str(raw_cl).strip())
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header.") from exc
+            if clen < 0:
+                raise ValueError("Negative Content-Length header.")
+            if clen == 0:
                 return {}
             if clen > _MAX_BODY_BYTES:
-                raise ValueError("Request body exceeds 4 MiB limit.")
-            raw = self.rfile.read(clen).decode("utf-8", errors="replace")
+                raise _PayloadTooLargeError(f"Request body exceeds {_MAX_BODY_BYTES} bytes limit.")
+            raw_bytes = _read_exact(self.rfile, clen)
+            try:
+                raw = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Invalid UTF-8 request body: {exc}") from exc
             data = json.loads(raw) if raw.strip() else {}
             if not isinstance(data, dict):
                 raise ValueError("JSON body must be an object.")
@@ -258,6 +291,10 @@ def create_http_server(host: str = "127.0.0.1", port: int = 5292, *, with_store:
                         self._send_json(200, svc.store.delete_diff_rule(str(safe["rule_key"])))
                 else:
                     self._send_json(404, {"ok": False, "error": f"Unknown API endpoint: {path}"})
+            except _PayloadTooLargeError as exc:
+                self._send_json(413, {"ok": False, "error": _safe_err(exc)})
+            except _LengthRequiredError as exc:
+                self._send_json(411, {"ok": False, "error": _safe_err(exc)})
             except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
                 self._send_json(400, {"ok": False, "error": _safe_err(exc)})
             except PermissionError as exc:

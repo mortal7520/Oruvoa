@@ -37,7 +37,9 @@ _SPAN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("placeholder", re.compile(r"\{\{[^{}\n]+\}\}|\{[A-Za-z0-9_.-]+\}|(?<!\d)%(?:\([A-Za-z0-9_]+\))?[#0\-+]?\d*(?:\.\d+)?[diouxXeEfFgGcrs%](?![A-Za-z0-9_])")),
     ("html_tag", re.compile(r"<[A-Za-z/!][^>\n]*>")),
 )
-_INLINE_MATH_OP_RE = re.compile(r"(?:[\\^_{}=<>+*/]|^[A-Za-z0-9_]+$)")
+_INLINE_MATH_OP_RE = re.compile(r"(?:[\\^_{}=<>+*/]|(?:[A-Za-z\u0370-\u03ff()]|(?<!\d)-).*-|^[A-Za-z0-9_]+$)")
+_UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
+_TABLE_SEP_CELL_RE = re.compile(r"^:?-{1,}:?$")
 
 _DOC_CACHE: "OrderedDict[str, DocumentIR]" = OrderedDict()
 _DOC_CACHE_LOCK = threading.Lock()
@@ -65,6 +67,12 @@ class DocumentIR:
     metrics: Dict[str, float | int | str]
     ignore_directives: Dict[int, Set[str]] = field(default_factory=dict)
     ignore_blocks: Tuple[Tuple[int, int, FrozenSet[str]], ...] = ()
+    _span_starts: Tuple[int, ...] = field(default=(), init=False, repr=False)
+    _span_ends: Tuple[int, ...] = field(default=(), init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._span_starts = tuple(sp.start for sp in self.spans)
+        self._span_ends = tuple(sp.end for sp in self.spans)
 
     def offset_to_line(self, offset: int) -> int:
         pos = max(0, min(offset, len(self.raw_text)))
@@ -73,11 +81,17 @@ class DocumentIR:
     def is_protected(self, start: int, end: int) -> bool:
         if start < self.body_start:
             return True
-        for sp in self.spans:
-            if sp.end <= start:
-                continue
-            if sp.start >= end:
-                break
+        if not self._span_starts:
+            return False
+        if start == end:
+            idx = bisect.bisect_left(self._span_starts, start)
+            if idx > 0 and self._span_starts[idx - 1] < start < self._span_ends[idx - 1]:
+                return True
+            return False
+        idx = bisect.bisect_right(self._span_starts, start)
+        if idx > 0 and self._span_ends[idx - 1] > start:
+            return True
+        if idx < len(self._span_starts) and self._span_starts[idx] < end:
             return True
         return False
 
@@ -182,6 +196,216 @@ def _scan_fenced_blocks(text: str, body_start: int) -> List[ProtectedSpan]:
     return spans
 
 
+def parse_gfm_table_row(line: str) -> List[str]:
+    """Split a GFM table row preserving empty cells and escaped pipes (\\|)."""
+    s = (line or "").strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith(r"\|"):
+        s = s[:-1]
+    cells = _UNESCAPED_PIPE_RE.split(s)
+    return [c.replace(r"\|", "|").strip() for c in cells]
+
+
+def is_gfm_table_sep(line: str) -> bool:
+    """True when line is a valid GFM table delimiter row (e.g. | --- | :---: |)."""
+    st = (line or "").strip()
+    if "|" not in st or "-" not in st:
+        return False
+    cells = parse_gfm_table_row(st)
+    return bool(cells) and all(bool(_TABLE_SEP_CELL_RE.fullmatch(c)) for c in cells)
+
+
+def _is_table_data_line(line: str) -> bool:
+    st = (line or "").strip()
+    if not st or not _UNESCAPED_PIPE_RE.search(st):
+        return False
+    if re.match(r"^(?:#{1,6}\s|>|`{3,}|~{3,})", st):
+        return False
+    return True
+
+
+def iter_markdown_blocks(text: str) -> List[Dict[str, Any]]:
+    """Line-oriented Markdown block parser: fenced code, display math, GFM tables, headings, lists, blockquotes, paragraphs."""
+    norm = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = norm.split("\n")
+    n = len(lines)
+    i = 0
+    blocks: List[Dict[str, Any]] = []
+
+    while i < n:
+        ln = lines[i]
+        st = ln.strip()
+        if not st:
+            i += 1
+            continue
+
+        # 1. Fenced code block (preserves internal blank lines and # comments)
+        fm = _FENCE_OPEN_RE.match(ln)
+        if fm and (fm.group(1)[0] != "`" or "`" not in ln[fm.end(1) :]):
+            open_char = fm.group(1)[0]
+            open_len = len(fm.group(1))
+            lang = ln[fm.end(1) :].strip()
+            raw_lines = [ln]
+            body_lines: List[str] = []
+            i += 1
+            while i < n:
+                cur = lines[i]
+                raw_lines.append(cur)
+                stripped = cur.lstrip(" \t")
+                lead = len(cur) - len(stripped)
+                tail = stripped.rstrip(" \t")
+                if lead <= 3 and tail and len(tail) >= open_len and all(ch == open_char for ch in tail):
+                    i += 1
+                    break
+                body_lines.append(cur)
+                i += 1
+            blocks.append({"kind": "code", "lang": lang, "content": "\n".join(body_lines), "raw": "\n".join(raw_lines)})
+            continue
+
+        # 2. Display math block ($$...$$ single-line or multi-line)
+        if st.startswith("$$"):
+            if st.endswith("$$") and len(st) > 4:
+                blocks.append({"kind": "math", "content": st[2:-2].strip(), "raw": ln})
+                i += 1
+                continue
+            raw_lines = [ln]
+            inner_lines: List[str] = []
+            first_rest = st[2:].strip()
+            if first_rest:
+                inner_lines.append(first_rest)
+            i += 1
+            closed = False
+            while i < n:
+                cur = lines[i]
+                raw_lines.append(cur)
+                cst = cur.strip()
+                if cst.endswith("$$"):
+                    before = cst[:-2].strip()
+                    if before:
+                        inner_lines.append(before)
+                    i += 1
+                    closed = True
+                    break
+                inner_lines.append(cur)
+                i += 1
+            if closed:
+                blocks.append({"kind": "math", "content": "\n".join(inner_lines).strip(), "raw": "\n".join(raw_lines)})
+                continue
+            # Unclosed $$ -> fall through as paragraph
+            blocks.append({"kind": "paragraph", "text": "\n".join(raw_lines).strip(), "raw": "\n".join(raw_lines)})
+            continue
+
+        # 3. ATX Heading
+        hm = re.match(r"^(#{1,6})\s+(.+?)\s*#*$", st)
+        if hm:
+            blocks.append({"kind": "heading", "level": len(hm.group(1)), "text": hm.group(2).strip(), "raw": ln})
+            i += 1
+            continue
+
+        # 4. GFM Table (header + delimiter row + data rows; stops immediately at non-table lines like headings)
+        if i + 1 < n and _is_table_data_line(ln) and is_gfm_table_sep(lines[i + 1]):
+            raw_lines = [ln, lines[i + 1]]
+            headers = parse_gfm_table_row(ln)
+            data_rows: List[List[str]] = []
+            i += 2
+            while i < n and _is_table_data_line(lines[i]):
+                raw_lines.append(lines[i])
+                data_rows.append(parse_gfm_table_row(lines[i]))
+                i += 1
+            ncols = max([len(headers)] + [len(r) for r in data_rows])
+            headers = headers + [""] * (ncols - len(headers))
+            norm_rows = [r + [""] * (ncols - len(r)) for r in data_rows]
+            blocks.append({"kind": "table", "headers": headers, "rows": norm_rows, "raw": "\n".join(raw_lines)})
+            continue
+
+        # 5. Blockquote
+        if re.match(r"^[ \t]{0,3}>", ln):
+            raw_lines = []
+            q_lines: List[str] = []
+            while i < n and re.match(r"^[ \t]{0,3}>", lines[i]):
+                raw_lines.append(lines[i])
+                q_lines.append(re.sub(r"^[ \t]{0,3}>\s?", "", lines[i]).strip())
+                i += 1
+            blocks.append({"kind": "blockquote", "lines": q_lines, "raw": "\n".join(raw_lines)})
+            continue
+
+        # 6. List (bullet or ordered)
+        lm = re.match(r"^[ \t]*(?:([-*+])|(\d+)\.)\s+(.+)$", ln)
+        if lm:
+            ordered = lm.group(2) is not None
+            raw_lines = []
+            items: List[str] = []
+            pat = re.compile(r"^[ \t]*\d+\.\s+(.+)$") if ordered else re.compile(r"^[ \t]*[-*+]\s+(.+)$")
+            while i < n and (m := pat.match(lines[i])):
+                raw_lines.append(lines[i])
+                items.append(m.group(1).strip())
+                i += 1
+            blocks.append({"kind": "list", "ordered": ordered, "items": items, "raw": "\n".join(raw_lines)})
+            continue
+
+        # 7. Paragraph (stops before blank line, fence, heading, table, blockquote, list, or $$)
+        raw_lines = [ln]
+        i += 1
+        while i < n:
+            nxt = lines[i]
+            nst = nxt.strip()
+            if not nst:
+                break
+            if _FENCE_OPEN_RE.match(nxt) or nst.startswith("$$") or re.match(r"^#{1,6}\s+", nst) or re.match(r"^[ \t]{0,3}>", nxt) or re.match(r"^[ \t]*(?:[-*+]|\d+\.)\s+", nxt):
+                break
+            if i + 1 < n and _is_table_data_line(nxt) and is_gfm_table_sep(lines[i + 1]):
+                break
+            raw_lines.append(nxt)
+            i += 1
+        blocks.append({"kind": "paragraph", "text": "\n".join(raw_lines).strip(), "raw": "\n".join(raw_lines)})
+
+    return blocks
+
+
+def _scan_table_and_blockquote_spans(text: str, body_start: int, overlaps_fn: Any) -> List[ProtectedSpan]:
+    """Scan GFM table blocks and blockquote blocks outside already-protected fenced code spans."""
+    spans: List[ProtectedSpan] = []
+    pos = body_start
+    n = len(text)
+    line_records: List[Tuple[int, int, str]] = []
+    while pos < n:
+        nl = text.find("\n", pos)
+        end = nl if nl != -1 else n
+        line_records.append((pos, end, text[pos:end]))
+        if nl == -1:
+            break
+        pos = nl + 1
+
+    i = 0
+    total = len(line_records)
+    while i < total:
+        ls, le, ln = line_records[i]
+        if overlaps_fn(ls, le):
+            i += 1
+            continue
+        if i + 1 < total and _is_table_data_line(ln) and is_gfm_table_sep(line_records[i + 1][2]) and not overlaps_fn(line_records[i + 1][0], line_records[i + 1][1]):
+            tbl_start = ls
+            tbl_end = line_records[i + 1][1]
+            i += 2
+            while i < total and _is_table_data_line(line_records[i][2]) and not overlaps_fn(line_records[i][0], line_records[i][1]):
+                tbl_end = line_records[i][1]
+                i += 1
+            spans.append(ProtectedSpan(kind="md_table", start=tbl_start, end=tbl_end, raw=text[tbl_start:tbl_end]))
+            continue
+        if re.match(r"^[ \t]{0,3}>", ln):
+            bq_start = ls
+            bq_end = le
+            i += 1
+            while i < total and re.match(r"^[ \t]{0,3}>", line_records[i][2]) and not overlaps_fn(line_records[i][0], line_records[i][1]):
+                bq_end = line_records[i][1]
+                i += 1
+            spans.append(ProtectedSpan(kind="blockquote", start=bq_start, end=bq_end, raw=text[bq_start:bq_end]))
+            continue
+        i += 1
+    return spans
+
+
 def _collect_spans(text: str, body_start: int) -> Tuple[ProtectedSpan, ...]:
     found: List[ProtectedSpan] = _scan_fenced_blocks(text, body_start)
     occ_starts: List[int] = [sp.start for sp in found]
@@ -199,6 +423,11 @@ def _collect_spans(text: str, body_start: int) -> Tuple[ProtectedSpan, ...]:
         idx = bisect.bisect_left(occ_starts, a)
         occ_starts.insert(idx, a)
         occ_ends.insert(idx, b)
+
+    for sp in _scan_table_and_blockquote_spans(text, body_start, _overlaps):
+        if sp.end > sp.start and not _overlaps(sp.start, sp.end):
+            _insert(sp.start, sp.end)
+            found.append(sp)
 
     for kind, pat in _SPAN_PATTERNS:
         for m in pat.finditer(text, body_start):
@@ -479,8 +708,11 @@ __all__ = [
     "compile_safe_user_regex",
     "format_diagnostics_rdjsonl",
     "format_diagnostics_sarif",
+    "is_gfm_table_sep",
     "is_pure_english_paragraph",
+    "iter_markdown_blocks",
     "load_user_dictionary",
     "parse_document",
+    "parse_gfm_table_row",
     "strip_frontmatter",
 ]

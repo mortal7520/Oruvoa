@@ -121,15 +121,30 @@ class TestV9ArchitectureAndFixes(unittest.TestCase):
         self.assertEqual(fic["review_count"], 0)
         self.assertTrue(fic["passed"])
 
-        # Incremental CJK trigram FTS5 search + telemetry table
+        # Incremental CJK trigram FTS5 search (verified directly on kb_notes_cjk_fts) + memories + telemetry table
         with tempfile.TemporaryDirectory() as td:
             st = WriteHubStore(Path(td) / "v9.db")
+            st.upsert_kb_note("sources/cn1.md", "cn1", "性能基准", "系统在高压环境下保持低延迟输出。", kb_id="kbA")
+            st.upsert_kb_note("sources/cn2.md", "cn2", "排版规范", "国标公文排版采用仿宋三号字。", kb_id="kbA")
+            fts_cn = st.search_kb_fts("高压环境", kb_id="kbA")
+            self.assertEqual(len(fts_cn), 1)
+            self.assertEqual(fts_cn[0]["slug"], "cn1")
+            if st._has_trigram:
+                self.assertEqual(fts_cn[0]["index_backend"], "fts5_trigram")
+            # Update row incrementally and verify old CJK term disappears from trigram MATCH immediately
+            st.upsert_kb_note("sources/cn1.md", "cn1", "性能基准", "系统改用全新异步调度内核。", kb_id="kbA")
+            self.assertEqual(len(st.search_kb_fts("高压环境", kb_id="kbA")), 0)
+            fts_upd = st.search_kb_fts("异步调度", kb_id="kbA")
+            self.assertEqual(len(fts_upd), 1)
+            if st._has_trigram:
+                self.assertEqual(fts_upd[0]["index_backend"], "fts5_trigram")
+            # 2-char CJK query uses bounded LIKE fallback explicitly
+            like_2 = st.search_kb_fts("异步", kb_id="kbA")
+            self.assertEqual(len(like_2), 1)
+            self.assertEqual(like_2[0]["index_backend"], "like_fallback")
+            # Writing memories LIKE search
             st.upsert_memory("cn1", "性能基准", "系统在高压环境下保持低延迟输出。")
-            st.upsert_memory("cn2", "排版规范", "国标公文排版采用仿宋三号字。")
-            hits_cn = st.search_memories("高压环境")
-            self.assertEqual(len(hits_cn), 1)
-            self.assertEqual(hits_cn[0]["slug"], "cn1")
-            # Update row incrementally and verify old text no longer matches
+            self.assertEqual(len(st.search_memories("高压环境")), 1)
             st.upsert_memory("cn1", "性能基准", "系统改用全新异步调度内核。")
             self.assertEqual(len(st.search_memories("高压环境")), 0)
             self.assertEqual(len(st.search_memories("异步调度")), 1)

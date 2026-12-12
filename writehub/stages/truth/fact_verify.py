@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from ...kernel.manifest import is_module_enabled
-from ...kernel.store import WriteHubStore
+from ...kernel.store import WriteHubStore, kb_root_id
 
 _BIND_RE = re.compile(r"\{\{\s*(csv|json|kv)\s*:\s*([^#}\s]+)#([^}]+)\}\}")
 _NUM_RE = re.compile(
@@ -120,6 +120,10 @@ def _nums_match(cn: Mapping[str, Any], ev_nums: Sequence[Mapping[str, Any]], rat
     for en in compatible_ev:
         if csign and en["sign"] and csign != en["sign"]:
             continue
+        if cdim == "http_status":
+            if int(round(cval)) == int(round(en["val"])):
+                return True
+            continue
         if math.isclose(cval, en["val"], rel_tol=0.02, abs_tol=1e-6):
             return True
     return False
@@ -209,6 +213,7 @@ def verify_claims(
     kb_dir: Optional[Path] = None,
     store: Optional[WriteHubStore] = None,
     kb_query_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+    allow_kb: Optional[bool] = None,
     scope_keywords: Sequence[str] = (),
     use_local_llm: bool = False,
 ) -> Dict[str, Any]:
@@ -217,13 +222,14 @@ def verify_claims(
         return {"ok": True, "status": "detached", "passed": True, "counts": {}, "claims": []}
 
     combined_ev = evidence_text or ""
-    if kb_dir is not None and not combined_ev.strip():
+    kb_allowed = is_module_enabled("stages.knowledge") if allow_kb is None else bool(allow_kb)
+    if kb_dir is not None and kb_allowed and not combined_ev.strip():
         q_tokens = " ".join(list(_tokens(draft_text or ""))[:24]) or (draft_text or "")[:240]
         if kb_query_fn is not None:
             q = kb_query_fn(kb_dir, q_tokens, limit=6, store=store)
             hits = q.get("hits") or ()
         elif store is not None:
-            hits = store.search_kb_fts(q_tokens, limit=6)
+            hits = store.search_kb_fts(q_tokens, limit=6, kb_id=kb_root_id(kb_dir))
         else:
             hits = ()
         kb_parts = [f"[{h['rel_path']}]\n{h.get('excerpt', '')}" for h in hits]
@@ -279,12 +285,7 @@ def verify_claims(
                 if ov > best_score:
                     best_score, best = ov, card
             if best is None or best_score < 0.25:
-                # Try direct numeric-anchored card lookup only on exact same-unit match (never synthesize ratios without topic overlap)
-                matched_card = next((c for c in ev_cards if c_nums and any(_nums_match(cn, c["nums"], ()) is True for cn in c_nums)), None)
-                if matched_card is not None:
-                    best = matched_card
-                else:
-                    verdict, reason, best = "UNVERIFIED", "No matching evidence card found.", None
+                verdict, reason, best = "UNVERIFIED", "No topically aligned evidence card found.", None
 
             if best is not None:
                 swapped = any((b, a) in best["comps"] and (a, b) not in best["comps"] for a, b in c_comps)
@@ -400,30 +401,83 @@ def _eval_binding(kind: str, fp: Path, expr: str) -> str:
 
 
 def compile_data_bound_prose(markdown_text: str, *, base_dir: Path, strict: bool = True) -> Dict[str, Any]:
-    """Compile {{csv:...}}, {{json:...}}, {{kv:...}} placeholders with SHA-256 receipts."""
+    """Compile {{csv:...}}, {{json:...}}, {{kv:...}} placeholders with SHA-256 and positional context receipts."""
     root = Path(base_dir).resolve()
+    src = markdown_text or ""
     bindings: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []
+    out_parts: List[str] = []
+    pos = 0
+    cur_len = 0
 
-    def _sub(m: re.Match[str]) -> str:
+    for m in _BIND_RE.finditer(src):
+        before = src[pos : m.start()]
+        out_parts.append(before)
+        cur_len += len(before)
         kind, rel, expr = m.group(1).lower(), m.group(2).strip(), m.group(3).strip()
         try:
             fp = _resolve_confined(root, rel)
             val = _eval_binding(kind, fp, expr)
-            bindings.append({"kind": kind, "source_rel": fp.relative_to(root).as_posix(), "expr": expr, "value": val, "source_sha256": hashlib.sha256(fp.read_bytes()).hexdigest()[:16]})
-            return val
+            b_start = cur_len
+            b_end = cur_len + len(val)
+            out_parts.append(val)
+            cur_len = b_end
+            bindings.append({
+                "binding_id": f"B{len(bindings) + 1:02d}",
+                "kind": kind,
+                "source_rel": fp.relative_to(root).as_posix(),
+                "expr": expr,
+                "value": val,
+                "start": b_start,
+                "end": b_end,
+                "source_sha256": hashlib.sha256(fp.read_bytes()).hexdigest()[:16],
+            })
         except Exception as exc:
             errors.append({"placeholder": m.group(0), "error": str(exc)})
             if strict:
                 raise
-            return m.group(0)
-
-    rendered = _BIND_RE.sub(_sub, markdown_text or "")
+            out_parts.append(m.group(0))
+            cur_len += len(m.group(0))
+        pos = m.end()
+    out_parts.append(src[pos:])
+    rendered = "".join(out_parts)
+    for b in bindings:
+        s, e = int(b["start"]), int(b["end"])
+        b["prefix"] = rendered[max(0, s - 16) : s]
+        b["suffix"] = rendered[e : min(len(rendered), e + 16)]
     return {"ok": not errors, "passed": not errors, "bindings_count": len(bindings), "bindings": bindings, "errors": errors, "rendered_text": rendered}
 
 
+def _bound_value_present(rendered_text: str, b: Mapping[str, Any], old: str) -> bool:
+    if not old:
+        return True
+    s = b.get("start")
+    e = b.get("end")
+    prefix = str(b.get("prefix") or "")
+    suffix = str(b.get("suffix") or "")
+    if s is not None and e is not None:
+        si, ei = int(s), int(e)
+        if 0 <= si <= ei <= len(rendered_text) and rendered_text[si:ei] == old:
+            # Verify numeric/token boundaries so '12' edited to '120' fails even if prefix stayed at si.
+            if old[-1].isalnum() and ei < len(rendered_text) and rendered_text[ei].isalnum() and not (suffix and suffix[0] == rendered_text[ei]):
+                return False
+            if old[0].isalnum() and si > 0 and rendered_text[si - 1].isalnum() and not (prefix and prefix[-1] == rendered_text[si - 1]):
+                return False
+            return True
+    if prefix or suffix:
+        if (prefix + old + suffix) in rendered_text:
+            return True
+    # Strict token-boundary fallback when prose shifted or legacy receipt lacks offsets.
+    pat = re.escape(old)
+    if old[0].isalnum():
+        pat = r"(?<![0-9A-Za-z_.])" + pat
+    if old[-1].isalnum():
+        pat = pat + r"(?![0-9A-Za-z_.])"
+    return bool(re.search(pat, rendered_text))
+
+
 def check_bound_prose_drift(rendered_text: str, bindings: Sequence[Mapping[str, Any]], *, base_dir: Path) -> Dict[str, Any]:
-    """Verify live CSV/JSON/KV values still match compiled prose."""
+    """Verify live CSV/JSON/KV values still match compiled prose at their bound positions."""
     if not bindings:
         raise ValueError("check_bound_prose_drift requires at least 1 binding receipt.")
     root = Path(base_dir).resolve()
@@ -439,7 +493,7 @@ def check_bound_prose_drift(rendered_text: str, bindings: Sequence[Mapping[str, 
         old = str(b.get("value", ""))
         if live != old:
             drifts.append({"code": "data-binding-value-drift", "severity": "blocking", "source_rel": b["source_rel"], "bound": old, "live": live})
-        elif old and old not in rendered_text:
+        elif old and not _bound_value_present(rendered_text, b, old):
             drifts.append({"code": "data-binding-missing-in-prose", "severity": "review_required", "source_rel": b["source_rel"], "bound": old})
     return {"ok": True, "passed": not drifts, "checked": len(bindings), "drifts": drifts}
 

@@ -67,7 +67,7 @@
       cnt.textContent = String((s.text || "").length);
       li.appendChild(sp);
       li.appendChild(cnt);
-      li.addEventListener("click", function () { saveScenes(); state.activeId = s.id; syncEditor(); });
+      li.addEventListener("click", function () { saveScenes(); closeDiff(); state.activeId = s.id; state.docRev = (state.docRev || 0) + 1; syncEditor(); });
       ul.appendChild(li);
     });
   }
@@ -92,6 +92,7 @@
   function syncEditor() {
     var cur = state.scenes.find(function (s) { return s.id === state.activeId; }) || state.scenes[0];
     if (!cur) return;
+    closeDiff();
     titleInput.value = cur.title;
     editor.value = cur.text;
     $("wordStats").textContent = cur.text.length + " chars";
@@ -189,8 +190,23 @@
     return m === "draft" ? "subtle" : (m === "polish" ? "full" : "balanced");
   }
 
-  function showDiff(start, end, before, after, drift, allowLearn, snapshot) {
-    state.pendingDiff = { start: start, end: end, before: before, after: after, snapshot: snapshot !== undefined ? snapshot : editor.value };
+  function showDiff(start, end, before, after, drift, allowLearn, snapshot, sceneId, docRev) {
+    var targetScene = sceneId !== undefined ? sceneId : state.activeId;
+    var targetRev = docRev !== undefined ? docRev : (state.docRev || 0);
+    if (targetScene !== state.activeId || targetRev !== (state.docRev || 0)) {
+      window.WHPanels.clear(resultsHost);
+      resultsHost.appendChild(window.WHPanels.makeCard("warn", "Diff Expired", "Active scene or document changed before diff arrived. Re-run action."));
+      return;
+    }
+    state.pendingDiff = {
+      sceneId: targetScene,
+      docRev: targetRev,
+      start: start,
+      end: end,
+      before: before,
+      after: after,
+      snapshot: snapshot !== undefined ? snapshot : editor.value
+    };
     $("diffBefore").textContent = before;
     $("diffAfter").textContent = after;
     $("learnDiffBtn").disabled = allowLearn === false;
@@ -242,9 +258,10 @@
     var text = editor.value;
     var promptTxt = ($("promptInput") && $("promptInput").value) || "";
     var evTxt = ($("evidenceInput") && $("evidenceInput").value) || "";
+    var bibTxt = ($("bibInput") && $("bibInput").value) || "";
 
     if (act === "audit") {
-      var ar = await api("/api/audit", { text: text, domain_id: dom, evidence_text: evTxt, assignment_prompt: promptTxt, use_oss: true }, act);
+      var ar = await api("/api/audit", { text: text, domain_id: dom, evidence_text: evTxt, bib_text: bibTxt, assignment_prompt: promptTxt, use_oss: true }, act);
       if (ar) {
         window.WHPanels.renderLint(resultsHost, ar.lint || {}, jumpToLine);
         if (ar.passed === false) {
@@ -258,7 +275,12 @@
           resultsHost.appendChild(window.WHPanels.makeCard(ar.fact_verify.passed ? "ok" : "err", "Fact Audit", "SUPPORTED: " + (fc.SUPPORTED || 0) + " | CONTRADICTED: " + (fc.CONTRADICTED || 0) + " | UNVERIFIED: " + (fc.UNVERIFIED || 0)));
         }
         if (ar.cite_check && ar.cite_check.entries_count) {
-          resultsHost.appendChild(window.WHPanels.makeCard(ar.cite_check.passed ? "ok" : "err", "Citation Audit", "Verified " + (ar.cite_check.verified_count || 0) + "/" + ar.cite_check.entries_count));
+          var cst = ar.cite_check.verification_status || (ar.cite_check.all_verified ? "verified" : (ar.cite_check.passed ? "unverified_offline" : "failed"));
+          var cTone = cst === "verified" ? "ok" : (cst === "unverified_offline" ? "warn" : "err");
+          var cTitle = cst === "verified" ? "Citation Audit (Verified)" : (cst === "unverified_offline" ? "Citation Audit (Offline Unverified)" : "Citation Audit (Issues Found)");
+          resultsHost.appendChild(window.WHPanels.makeCard(cTone, cTitle, "Verified " + (ar.cite_check.verified_count || 0) + "/" + ar.cite_check.entries_count + " | Unverified: " + (ar.cite_check.unverified_count || 0)));
+        } else {
+          resultsHost.appendChild(window.WHPanels.makeCard("", "Citation Audit (Not Checked)", "No BibTeX/DOI references submitted in References box."));
         }
         if (ar.provenance_boundary && ar.provenance_boundary.findings && ar.provenance_boundary.findings.length) {
           ar.provenance_boundary.findings.forEach(function (f) {
@@ -308,9 +330,11 @@
       var s = editor.selectionStart, e = editor.selectionEnd;
       var hasSel = e > s;
       var slice = hasSel ? text.slice(s, e) : text;
+      var reqScene = state.activeId;
+      var reqRev = state.docRev || 0;
       var pl = await api("/api/polish", { text: slice, domain_id: dom, mode: activePolishMode(), use_oss: true }, act);
       if (pl) {
-        if (pl.changed) showDiff(hasSel ? s : 0, hasSel ? e : text.length, slice, pl.polished_text, pl.stylometric_drift, true, text);
+        if (pl.changed) showDiff(hasSel ? s : 0, hasSel ? e : text.length, slice, pl.polished_text, pl.stylometric_drift, true, text, reqScene, reqRev);
         else {
           window.WHPanels.clear(resultsHost);
           resultsHost.appendChild(window.WHPanels.makeCard("ok", "Already Clean", "No changes needed in " + pl.mode + " mode."));
@@ -320,8 +344,8 @@
       var fr = await api("/api/fact", { action: "verify", text: text, evidence_text: evTxt }, act);
       if (fr) window.WHPanels.renderFact(resultsHost, fr, jumpToLine);
     } else if (act === "cite") {
-      var bib = evTxt.trim() || text;
-      var cr = await api("/api/fact", { action: "cite", bib_text: bib, verify_live: true }, act);
+      var bib = bibTxt.trim() || evTxt.trim() || text;
+      var cr = await api("/api/fact", { action: "cite", bib_text: bib }, act);
       if (cr) window.WHPanels.renderCite(resultsHost, cr);
     } else if (act === "eq_slop") {
       var eq = await api("/api/editorial", { action: "eq_slop", text: text }, act);
@@ -523,21 +547,26 @@
   });
   $("acceptDiffBtn").addEventListener("click", function () {
     if (!state.pendingDiff) return;
-    if (editor.value !== state.pendingDiff.snapshot) {
+    if (state.pendingDiff.sceneId !== state.activeId || state.pendingDiff.docRev !== (state.docRev || 0) || editor.value !== state.pendingDiff.snapshot) {
       window.WHPanels.clear(resultsHost);
-      resultsHost.appendChild(window.WHPanels.makeCard("warn", "Diff Expired", "Editor text changed since diff was computed. Re-run action."));
+      resultsHost.appendChild(window.WHPanels.makeCard("warn", "Diff Expired", "Active scene or editor text changed since diff was computed. Re-run action."));
       closeDiff();
       return;
     }
     editor.value = editor.value.slice(0, state.pendingDiff.start) + state.pendingDiff.after + editor.value.slice(state.pendingDiff.end);
+    state.docRev = (state.docRev || 0) + 1;
     refreshStats();
     closeDiff();
   });
   $("learnDiffBtn").addEventListener("click", async function () {
     if (!state.pendingDiff) return;
-    if (editor.value !== state.pendingDiff.snapshot) { closeDiff(); return; }
+    if (state.pendingDiff.sceneId !== state.activeId || state.pendingDiff.docRev !== (state.docRev || 0) || editor.value !== state.pendingDiff.snapshot) {
+      closeDiff();
+      return;
+    }
     var d = state.pendingDiff;
     editor.value = editor.value.slice(0, d.start) + d.after + editor.value.slice(d.end);
+    state.docRev = (state.docRev || 0) + 1;
     refreshStats();
     await api("/api/diff-rules/learn", { before: d.before, after: d.after, domain_id: $("profileSelect").value, rationale: "studio-accept" });
     closeDiff();
@@ -554,6 +583,7 @@
   $("rejectDiffBtn").addEventListener("click", closeDiff);
 
   editor.addEventListener("input", function (ev) {
+    state.docRev = (state.docRev || 0) + 1;
     if (ev.inputType === "insertFromPaste") state.pastedChars += (ev.data || "").length || 20;
     else state.humanChars += Math.max(1, (ev.data || "").length);
     updateAuthorship();

@@ -47,41 +47,53 @@ class TestEnginesLayer(unittest.TestCase):
 
     def test_live_installed_oss_engines_when_available(self) -> None:
         if os.environ.get("WRITEHUB_DISABLE_OSS_BINS") == "1":
-            return
+            self.skipTest("OSS binaries disabled via WRITEHUB_DISABLE_OSS_BINS=1")
+        executed = 0
         if find_binary("harper-cli"):
+            executed += 1
             hr = run_harper_lint("We recieve bad grammer in prodution.")
             self.assertTrue(hr["ok"])
             self.assertGreater(hr["findings_count"], 0)
         if find_binary("vale"):
+            executed += 1
             vr = run_vale_lint("In order to leverage synergy, we delve into very unique solutions.", profile_id="launch_marketing")
             self.assertTrue(vr["ok"] and vr["available"])
         if find_binary("autocorrect"):
+            executed += 1
             ac = run_autocorrect_fix("我们用Rust写了WriteHub,性能提升10倍.")
             self.assertTrue(ac["ok"] and "Rust 写了" in ac["text"])
             self.assertGreaterEqual(run_autocorrect_lint("我们用Rust写了WriteHub.")["findings_count"], 1)
         if find_binary("rumdl"):
+            executed += 1
             rl = run_rumdl_lint("# Title\n\n##  Extra Space")
             self.assertTrue(rl["ok"] and rl["findings_count"] >= 1)
             self.assertTrue(run_rumdl_fix("# Title\n\n##  Extra Space")["ok"])
         if find_binary("typos"):
+            executed += 1
             tl = run_typos_lint("We recieve teh report.")
             self.assertTrue(tl["ok"] and tl["findings_count"] >= 2)
             tf = run_typos_fix("We recieve teh report.")
             self.assertTrue(tf["ok"] and "receive" in tf["text"])
         if find_binary("typst"):
-            tr = compile_typst("# 中文测试\n\n实测延迟 $12$ ms。", template="zh_report")
+            executed += 1
+            tr = compile_typst("# 中文测试\n\n实测延迟 $12$ ms，满足 $\\partial x$ 与 $A \\cap B$。", template="zh_report")
             self.assertTrue(tr["ok"] and tr["compiled"] and tr["byte_length"] > 500)
         if find_binary("marp"):
+            executed += 1
             mr = compile_marp("# Deck\n<!-- Speaker note here -->\n---\n## Slide 2", fmt="html", theme="gaia")
             self.assertTrue(mr["ok"] and mr["byte_length"] > 500)
             mn = compile_marp("# Deck\n<!-- Speaker note here -->", fmt="notes")
             self.assertTrue(mn["ok"] and "Speaker note here" in mn["html"])
         if find_binary("wenyan"):
+            executed += 1
             wr = render_wenyan("# 微信测试\n\n正文段落。", theme="lapis", title="微信测试")
             self.assertTrue(wr["ok"] and wr["engine"] == "wenyan-cli")
         if find_binary("afterwriting"):
+            executed += 1
             ar = compile_afterwriting("INT. OFFICE - NIGHT\n\nALICE\nReady.\n", title_page=False, page_numbers=True)
             self.assertTrue(ar["ok"] and ar["byte_length"] > 1000)
+        if executed == 0:
+            self.skipTest("No optional OSS binaries installed on PATH")
 
     def test_draftbox_and_capture_kb_lifecycle(self) -> None:
         cf = build_cf_html("<p>Hello</p>")

@@ -57,11 +57,22 @@ def _eval_slop_style(svc: WriteHubService, *, strict: bool = True) -> Dict[str, 
 def _eval_claim_factuality(svc: WriteHubService, *, strict: bool = True) -> Dict[str, Any]:
     data = json.loads((_FIXTURES / "claim_factuality_gold.json").read_text(encoding="utf-8"))
     cm = [0, 0, 0]
+    audit_matches = 0
     for c in data["cases"]:
         rep = svc.audit(c["draft"], "tech_security_report", evidence_text=c["evidence"], use_oss=False)
-        _tally(cm, not c["expect_passed"], not rep["passed"])
+        fact_rep = rep.get("fact_verify") or {}
+        fact_passed = bool(fact_rep.get("passed"))
+        _tally(cm, not c["expect_passed"], not fact_passed)
+        if bool(rep["passed"]) == bool(c["expect_passed"]):
+            audit_matches += 1
     prec, rec, f1 = _f1(cm[0], cm[1], cm[2])
-    return {"passed": f1 >= (1.0 if strict else 0.90), "precision": prec, "recall": rec, "f1": f1}
+    return {
+        "passed": f1 >= (1.0 if strict else 0.90),
+        "precision": prec,
+        "recall": rec,
+        "f1": f1,
+        "audit_match_rate": round(audit_matches / max(1, len(data["cases"])), 4),
+    }
 
 
 def _eval_citation_hallucination(*, strict: bool = True) -> Dict[str, Any]:
@@ -79,12 +90,35 @@ def _eval_invariant_and_idempotency() -> Dict[str, Any]:
     data = json.loads((_FIXTURES / "invariant_torture_gold.json").read_text(encoding="utf-8"))
     passed_cnt = 0
     for c in data["cases"]:
-        r1 = polish_text(c["text"], domain_id=c["domain_id"], mode=c["mode"])
-        r2 = polish_text(r1["polished_text"], domain_id=c["domain_id"], mode=c["mode"])
+        src = c["text"]
+        r1 = polish_text(src, domain_id=c["domain_id"], mode=c["mode"])
+        out1 = r1["polished_text"]
+        r2 = polish_text(out1, domain_id=c["domain_id"], mode=c["mode"])
+        # Verify exact preservation (count AND order) of all must_preserve spans.
+        pos = 0
+        order_ok = True
+        for tok in c["must_preserve"]:
+            if out1.count(tok) != src.count(tok):
+                order_ok = False
+                break
+            idx = out1.find(tok, pos)
+            if idx < 0:
+                order_ok = False
+                break
+            pos = idx + len(tok)
+        change_ok = (not c.get("must_change")) or bool(r1.get("changed"))
+        contain_ok = all(s in out1 for s in (c.get("must_contain") or ()))
+        not_contain_ok = all(s not in out1 for s in (c.get("must_not_contain") or ()))
         ok = (
-            bool(r1["invariants_verified"])
-            and r1["polished_text"] == r2["polished_text"]
-            and all(tok in r1["polished_text"] for tok in c["must_preserve"])
+            bool(r1.get("ok"))
+            and bool(r1.get("invariants_verified"))
+            and bool(r2.get("ok"))
+            and bool(r2.get("invariants_verified"))
+            and out1 == r2["polished_text"]
+            and order_ok
+            and change_ok
+            and contain_ok
+            and not_contain_ok
         )
         if ok:
             passed_cnt += 1

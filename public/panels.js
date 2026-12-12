@@ -63,10 +63,14 @@
 
   function renderCite(host, data) {
     clear(host);
-    host.appendChild(makeCard(data.passed ? "ok" : "err", data.passed ? "Citations Verified" : "Citation / Retraction Alerts", "Checked: " + (data.entries_count || 0) + " | Verified: " + (data.verified_count || 0) + " | Live: " + (data.verify_live ? "OpenAlex+Crossref" : "offline")));
+    var st = data.verification_status || (data.all_verified ? "verified" : (data.passed ? "unverified_offline" : "failed"));
+    var tone = st === "verified" ? "ok" : (st === "unverified_offline" ? "warn" : "err");
+    var title = st === "verified" ? "Citations Verified" : (st === "unverified_offline" ? "Citations Unverified (Offline)" : "Citation / Retraction Alerts");
+    var summary = "Checked: " + (data.entries_count || 0) + " | Verified: " + (data.verified_count || 0) + " | Unverified: " + (data.unverified_count || 0) + " | Live: " + (data.verify_live ? "OpenAlex+Crossref" : "offline");
+    host.appendChild(makeCard(tone, title, summary));
     (data.entries || []).forEach(function (ent) {
-      var tone = ent.verdict === "verified" ? "ok" : (ent.verdict === "retracted" || ent.verdict === "pulled" || ent.verdict === "hijacked_doi" ? "err" : "warn");
-      host.appendChild(makeCard(tone, ent.verdict.toUpperCase() + " [" + (ent.source || "index") + "] " + (ent.doi || ent.cite_key), (ent.title ? ent.title + "\n" : "") + ent.reason));
+      var etone = ent.verdict === "verified" ? "ok" : (ent.verdict === "retracted" || ent.verdict === "pulled" || ent.verdict === "hijacked_doi" ? "err" : "warn");
+      host.appendChild(makeCard(etone, ent.verdict.toUpperCase() + " [" + (ent.source || "index") + "] " + (ent.doi || ent.cite_key), (ent.title ? ent.title + "\n" : "") + ent.reason));
     });
   }
 

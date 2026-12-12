@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import bisect
 from collections import OrderedDict
 import json
 import sys
-from typing import Any, BinaryIO, Dict, List, Mapping, Optional
+from typing import Any, BinaryIO, Dict, List, Mapping, Optional, Tuple
 
 from .. import __version__
 from .facade import WriteHubService
@@ -13,15 +14,53 @@ from .facade import WriteHubService
 _LSP_SEV = {"blocking": 1, "review_required": 2, "advisory": 3, "info": 3}
 
 
-def _to_lsp_diagnostics(findings: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+def _utf16_len(s: str) -> int:
+    return len(s.encode("utf-16-le")) // 2
+
+
+def _line_starts(text: str) -> Tuple[int, ...]:
+    starts = [0]
+    idx = text.find("\n")
+    while idx != -1:
+        starts.append(idx + 1)
+        idx = text.find("\n", idx + 1)
+    return tuple(starts)
+
+
+def _offset_to_lsp_pos(text: str, starts: Tuple[int, ...], offset: int) -> Dict[str, int]:
+    pos = max(0, min(int(offset), len(text)))
+    ln = max(0, bisect.bisect_right(starts, pos) - 1)
+    prefix = text[starts[ln] : pos]
+    return {"line": ln, "character": _utf16_len(prefix)}
+
+
+def _to_lsp_diagnostics(findings: List[Mapping[str, Any]], *, text: str = "") -> List[Dict[str, Any]]:
+    norm = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    starts = _line_starts(norm) if norm else (0,)
+    lines = norm.split("\n") if norm else []
     out: List[Dict[str, Any]] = []
     for f in findings:
-        ln = max(0, int(f.get("line") or 1) - 1)
-        col = max(0, int(f.get("column") or 1) - 1)
-        match = str(f.get("match") or "")
-        end_col = col + max(1, len(match))
+        if norm and f.get("start_offset") is not None:
+            s_off = int(f["start_offset"])
+            match = str(f.get("match") or "")
+            e_off = int(f["end_offset"]) if f.get("end_offset") is not None else min(len(norm), s_off + max(1, len(match)))
+            start_pos = _offset_to_lsp_pos(norm, starts, s_off)
+            end_pos = _offset_to_lsp_pos(norm, starts, max(s_off + 1, e_off))
+        else:
+            ln = max(0, int(f.get("line") or 1) - 1)
+            col_py = max(0, int(f.get("column") or 1) - 1)
+            match = str(f.get("match") or "")
+            if ln < len(lines):
+                line_body = lines[ln]
+                start_ch = _utf16_len(line_body[:col_py])
+                end_ch = _utf16_len(line_body[: col_py + max(1, len(match))])
+            else:
+                start_ch = col_py
+                end_ch = col_py + max(1, _utf16_len(match))
+            start_pos = {"line": ln, "character": start_ch}
+            end_pos = {"line": ln, "character": max(start_ch + 1, end_ch)}
         out.append({
-            "range": {"start": {"line": ln, "character": col}, "end": {"line": ln, "character": end_col}},
+            "range": {"start": start_pos, "end": end_pos},
             "severity": _LSP_SEV.get(str(f.get("severity") or "advisory").lower(), 3),
             "code": str(f.get("rule") or f.get("code") or "writehub"),
             "source": f"writehub:{f.get('engine') or 'core'}",
@@ -122,7 +161,7 @@ def handle_lsp_message(msg: Mapping[str, Any], *, service: Optional[WriteHubServ
             return [{
                 "jsonrpc": "2.0",
                 "method": "textDocument/publishDiagnostics",
-                "params": {"uri": uri, "diagnostics": _to_lsp_diagnostics(list(rep.get("findings") or ()))},
+                "params": {"uri": uri, "diagnostics": _to_lsp_diagnostics(list(rep.get("findings") or ()), text=text)},
             }]
     return []
 

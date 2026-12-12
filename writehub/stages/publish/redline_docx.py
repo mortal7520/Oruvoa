@@ -12,12 +12,19 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from ...kernel.doc import clean_xml_text, strip_frontmatter
+from ...kernel.doc import clean_xml_text, iter_markdown_blocks, strip_frontmatter
 from ...kernel.manifest import is_module_enabled
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-_TOK_RE = re.compile(r"[\u4e00-\u9fff]|[A-Za-z0-9_'-]+|\s+|[^\w\s\u4e00-\u9fff]")
+_TOK_RE = re.compile(r"[\u4e00-\u9fff]|[A-Za-z0-9_'-]+|\s+|[\s\S]")
+
+
+def _tokenize_lossless(text: str) -> List[str]:
+    toks = _TOK_RE.findall(text or "")
+    if "".join(toks) != (text or ""):
+        raise ValueError("Redline tokenization violated lossless round-trip invariant.")
+    return toks
 
 _STYLES: Dict[str, Dict[str, str]] = {
     "gbt9704": {"top": "2098", "bot": "1985", "left": "1588", "right": "1474", "ea": "FangSong_GB2312", "asc": "Times New Roman", "sz": "32", "line": "560", "ind": "640"},
@@ -73,12 +80,8 @@ def _pack_docx(doc_xml: str, comments_xml: str = "") -> bytes:
     return buf.getvalue()
 
 
-def _docx_table(blk: str, cfg: Mapping[str, str]) -> Optional[str]:
-    rows = [ln.strip() for ln in blk.splitlines() if ln.strip().startswith("|") and ln.strip().endswith("|")]
-    if len(rows) < 2:
-        return None
-    parsed = [[c.strip() for c in r.strip("|").split("|")] for r in rows]
-    parsed = [r for r in parsed if not all(re.fullmatch(r":?-{2,}:?", c or "-") for c in r)]
+def _docx_table_from_rows(headers: Sequence[str], rows: Sequence[Sequence[str]], cfg: Mapping[str, str]) -> Optional[str]:
+    parsed = [list(headers)] + [list(r) for r in rows]
     if not parsed:
         return None
     ncols = max(len(r) for r in parsed)
@@ -99,25 +102,36 @@ def build_docx(markdown_text: str, *, title: str = "Document", style: str = "mem
         return {"ok": False, "status": "module_detached", "module": "craft.redline_docx", "error": "craft.redline_docx is detached"}
     cfg = _STYLES.get((style or "memo").strip().lower(), _STYLES["memo"])
     paras = [f'<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{_run("w:t", title, cfg["ea"], cfg["asc"], str(int(cfg["sz"]) + 8), bold=True)}</w:p>']
-    for blk in re.split(r"\n\s*\n+", strip_frontmatter(markdown_text or "").strip()):
-        st = blk.strip()
-        if not st:
+    for blk in iter_markdown_blocks(strip_frontmatter(markdown_text or "").strip()):
+        kind = blk["kind"]
+        if kind == "table":
+            tbl = _docx_table_from_rows(blk["headers"], blk["rows"], cfg)
+            if tbl:
+                paras.append(tbl)
             continue
-        if st.startswith("|") and (tbl := _docx_table(st, cfg)):
-            paras.append(tbl)
+        if kind == "list":
+            for idx_i, txt in enumerate(blk["items"], start=1):
+                bullet = f"{idx_i}. " if blk.get("ordered") else "• "
+                paras.append(f'<w:p><w:pPr><w:ind w:left="360"/></w:pPr>{_run("w:t", bullet + txt, cfg["ea"], cfg["asc"], cfg["sz"])}</w:p>')
             continue
-        if all(re.match(r"^(?:[-*]|\d+\.)\s+", ln.strip()) for ln in st.splitlines() if ln.strip()):
-            for ln in st.splitlines():
-                txt = re.sub(r"^(?:[-*]|\d+\.)\s+", "", ln.strip())
-                paras.append(f'<w:p><w:pPr><w:ind w:left="360"/></w:pPr>{_run("w:t", "• " + txt, cfg["ea"], cfg["asc"], cfg["sz"])}</w:p>')
+        if kind == "heading":
+            hlvl = int(blk["level"])
+            sz = str(int(cfg["sz"]) + max(0, (4 - hlvl) * 2))
+            ppr = f'<w:pPr><w:spacing w:line="{cfg["line"]}" w:lineRule="exact"/></w:pPr>'
+            paras.append(f'<w:p>{ppr}{_run("w:t", blk["text"], cfg["ea"], cfg["asc"], sz, bold=True)}</w:p>')
             continue
-        is_h = st.startswith("#")
-        hlvl = len(st) - len(st.lstrip("#")) if is_h else 0
-        txt = st.lstrip("#").strip() if is_h else st
-        sz = str(int(cfg["sz"]) + max(0, (4 - hlvl) * 2)) if is_h else cfg["sz"]
-        ind = f'<w:ind w:firstLine="{cfg["ind"]}"/>' if cfg["ind"] != "0" and not is_h else ""
+        if kind == "code":
+            for cln in (blk["content"].splitlines() or [""]):
+                paras.append(f'<w:p><w:pPr><w:ind w:left="360"/></w:pPr>{_run("w:t", cln, cfg["ea"], "Consolas", cfg["sz"])}</w:p>')
+            continue
+        if kind == "blockquote":
+            txt = " ".join(blk["lines"])
+            paras.append(f'<w:p><w:pPr><w:ind w:left="480"/></w:pPr>{_run("w:t", txt, cfg["ea"], cfg["asc"], cfg["sz"])}</w:p>')
+            continue
+        txt = blk["content"] if kind == "math" else blk["text"]
+        ind = f'<w:ind w:firstLine="{cfg["ind"]}"/>' if cfg["ind"] != "0" else ""
         ppr = f'<w:pPr><w:spacing w:line="{cfg["line"]}" w:lineRule="exact"/>{ind}</w:pPr>'
-        paras.append(f'<w:p>{ppr}{_run("w:t", txt, cfg["ea"], cfg["asc"], sz, bold=is_h)}</w:p>')
+        paras.append(f'<w:p>{ppr}{_run("w:t", txt, cfg["ea"], cfg["asc"], cfg["sz"], bold=False)}</w:p>')
     sect = f'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="{cfg["top"]}" w:right="{cfg["right"]}" w:bottom="{cfg["bot"]}" w:left="{cfg["left"]}"/></w:sectPr>'
     doc_xml = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{_W_NS}" xmlns:r="{_R_NS}"><w:body>{"".join(paras)}{sect}</w:body></w:document>'
     raw = _pack_docx(doc_xml)
@@ -144,21 +158,48 @@ def build_redline_docx(
         from ...connectors.convert_oss import diff_weavon
         wv = diff_weavon(original_text, revised_text, to_fmt="docx", author=author, out_path=out_path)
         if wv.get("ok") and wv.get("content_base64"):
-            rc = 0 if (original_text or "") == (revised_text or "") else sum(1 for tag, *_ in difflib.SequenceMatcher(None, _TOK_RE.findall(original_text or ""), _TOK_RE.findall(revised_text or "")).get_opcodes() if tag != "equal")
+            rc = 0 if (original_text or "") == (revised_text or "") else sum(1 for tag, *_ in difflib.SequenceMatcher(None, _tokenize_lossless(original_text or ""), _tokenize_lossless(revised_text or "")).get_opcodes() if tag != "equal")
             return {"ok": True, "engine": "weavon_diff", "revisions_count": rc, "comments_count": 0, "byte_length": wv["byte_length"], "out_path": wv["out_path"], "docx_base64": wv["content_base64"]}
     iso_ts = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     auto_cm: List[Dict[str, str]] = []
+    edit_conflicts: List[Dict[str, Any]] = []
     if revised_text is None:
-        rev = original_text or ""
-        for ed in edits:
-            tgt = str(ed.get("target") or ed.get("original") or "")
+        base_txt = original_text or ""
+        resolved_spans: List[Tuple[int, int, str, str, str]] = []
+        for idx_e, ed in enumerate(edits):
+            tgt = str(ed.get("matched_text") or ed.get("target") or ed.get("original") or "")
             rep = str(ed.get("replacement") if ed.get("replacement") is not None else ed.get("revised", ""))
             note = str(ed.get("comment") or ed.get("rationale") or "").strip()
             rid = str(ed.get("rule_id") or "").strip()
-            if tgt and tgt in rev:
-                rev = rev.replace(tgt, rep, 1)
-                if note or rid:
-                    auto_cm.append({"anchor": rep or tgt, "text": f"[{rid}] {note}" if rid else note})
+            if "start" in ed and "end" in ed and ed["start"] is not None and ed["end"] is not None:
+                s, e = int(ed["start"]), int(ed["end"])
+                if 0 <= s <= e <= len(base_txt) and (not tgt or base_txt[s:e] == tgt):
+                    resolved_spans.append((s, e, rep, note, rid))
+                else:
+                    edit_conflicts.append({"index": idx_e, "reason": "span_mismatch", "start": s, "end": e, "target": tgt})
+            elif tgt:
+                occ = [m.start() for m in re.finditer(re.escape(tgt), base_txt)]
+                if len(occ) == 1:
+                    s = occ[0]
+                    resolved_spans.append((s, s + len(tgt), rep, note, rid))
+                elif len(occ) > 1:
+                    edit_conflicts.append({"index": idx_e, "reason": "ambiguous_target_without_span", "occurrences": len(occ), "target": tgt})
+        # Check pairwise overlap among resolved spans before applying in reverse offset order
+        resolved_spans.sort(key=lambda x: (x[0], x[1]))
+        non_overlapping: List[Tuple[int, int, str, str, str]] = []
+        for item in resolved_spans:
+            if non_overlapping and item[0] < non_overlapping[-1][1]:
+                edit_conflicts.append({"reason": "overlapping_edit", "start": item[0], "end": item[1]})
+                continue
+            non_overlapping.append(item)
+        if edit_conflicts:
+            return {"ok": False, "error": "Ambiguous or conflicting redline edits.", "conflicts": edit_conflicts, "revisions_count": 0, "comments_count": 0}
+        rev = base_txt
+        for s, e, rep, note, rid in reversed(non_overlapping):
+            orig_seg = rev[s:e]
+            rev = rev[:s] + rep + rev[e:]
+            if note or rid:
+                auto_cm.append({"anchor": rep or orig_seg, "text": f"[{rid}] {note}" if rid else note})
         revised_text = rev
 
     all_cm = auto_cm + [{"anchor": str(c.get("anchor", "")), "text": str(c.get("text") or c.get("comment") or "")} for c in comments if str(c.get("text") or c.get("comment") or "").strip()]
@@ -179,7 +220,7 @@ def build_redline_docx(
     rev_id = rev_start
     body_p: List[str] = []
     for idx, (a, b) in enumerate(zip(op, rp)):
-        at, bt = _TOK_RE.findall(a), _TOK_RE.findall(b)
+        at, bt = _tokenize_lossless(a), _tokenize_lossless(b)
         parts: List[str] = [f'<w:commentRangeStart w:id="{cid}"/>' for cid in para_cm.get(idx, ())]
         for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, at, bt, autojunk=False).get_opcodes():
             if tag == "equal":

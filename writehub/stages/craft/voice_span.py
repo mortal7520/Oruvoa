@@ -12,7 +12,7 @@ from ...kernel.doc import parse_document, strip_frontmatter
 from ...kernel.manifest import is_module_enabled
 
 _LOCK_BLOCK_RE = re.compile(r"<!--\s*lock:start\b[^>]*-->[\s\S]*?<!--\s*lock:end\s*-->", re.I)
-_NUM_RE = re.compile(r"\b\d+(?:[.,]\d+)?(?:\s*(?:%|ms|s|x|倍|万|亿|MB|GB|元))?")
+_NUM_RE = re.compile(r"(?<![0-9A-Za-z_])\d+(?:[.,]\d+)?(?:\s*(?:%|％|ms|s|x|倍|万|亿|MB|GB|元))?")
 _POV_ZH = (re.compile(r"(?:我|我们|笔者|本人)"), re.compile(r"(?:你|你们|读者)"), re.compile(r"(?:他|她|它|他们|该系统)"))
 _POV_EN = (re.compile(r"\b(?:i|we|our|my)\b", re.I), re.compile(r"\b(?:you|your)\b", re.I), re.compile(r"\b(?:he|she|it|they|their)\b", re.I))
 _TOK_ZH = re.compile(r"[\u4e00-\u9fff]{2,4}")
@@ -125,7 +125,10 @@ def reconcile_span_edits(
     if not is_module_enabled("stages.craft"):
         return {"ok": True, "status": "detached", "text": source_text, "applied": 0}
     ir = parse_document(source_text or "")
-    locked: List[Tuple[int, int, str]] = [(sp.start, sp.end, sp.kind) for sp in ir.spans]
+    locked: List[Tuple[int, int, str]] = []
+    if ir.body_start > 0:
+        locked.append((0, ir.body_start, "frontmatter"))
+    locked.extend((sp.start, sp.end, sp.kind) for sp in ir.spans)
     locked.extend((m.start(), m.end(), "author_lock") for m in _LOCK_BLOCK_RE.finditer(ir.raw_text))
 
     norm: List[Dict[str, Any]] = []
@@ -147,8 +150,13 @@ def reconcile_span_edits(
 
     conflicts: List[Dict[str, Any]] = []
     for ed in norm:
+        es, ee = ed["start"], ed["end"]
         for ls, le, lk in locked:
-            if max(ed["start"], ls) < min(ed["end"], le):
+            if es == ee:
+                hit = (es < le) if lk == "frontmatter" else (ls < es < le)
+            else:
+                hit = max(es, ls) < min(ee, le)
+            if hit:
                 msg = f"Edit '{ed['edit_id']}' overlaps locked {lk} span ({ls}, {le})."
                 if raise_on_conflict:
                     raise ValueError(msg)

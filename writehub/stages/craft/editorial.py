@@ -119,7 +119,7 @@ def run_editorial_playbook(text: str, playbook: str, *, spec: Optional[Mapping[s
         rules = list(custom_rules or _LEGAL_RULES)
         triage, edits = [], []
         for r in rules:
-            tier, span = "green", ""
+            tier, span, m_start, m_end = "green", "", -1, -1
             for tk, key in (("red", "red"), ("amber", "amber")):
                 if tier != "green":
                     break
@@ -129,16 +129,16 @@ def run_editorial_playbook(text: str, playbook: str, *, spec: Optional[Mapping[s
                         win = src[max(0, m.start() - 24) : m.start()]
                         if _LEGAL_NEG_RE.search(win):
                             continue
-                        tier, span = tk, m.group(0)
+                        tier, span, m_start, m_end = tk, m.group(0), m.start(), m.end()
                         break
                     if tier != "green":
                         break
-            triage.append({"clause": r["clause"], "tier": tier, "matched": span, "fallback": r.get("fallback", "")})
+            triage.append({"clause": r["clause"], "tier": tier, "matched": span, "start": m_start, "end": m_end, "fallback": r.get("fallback", "")})
             if tier in ("red", "amber"):
                 sev = "blocking" if tier == "red" else "review_required"
-                fnds.append({"code": f"legal-{tier}-{r['clause']}", "severity": sev, "match": span, "message": f"[{tier.upper()}] {r['clause']}: {r.get('rationale', '')}"})
+                fnds.append({"code": f"legal-{tier}-{r['clause']}", "severity": sev, "match": span, "start": m_start, "end": m_end, "message": f"[{tier.upper()}] {r['clause']}: {r.get('rationale', '')}"})
                 if r.get("fallback"):
-                    edits.append({"target": span, "replacement": r["fallback"], "rule_id": f"{tier}:{r['clause']}", "comment": r.get("rationale", "")})
+                    edits.append({"target": span, "matched_text": span, "start": m_start, "end": m_end, "replacement": r["fallback"], "rule_id": f"{tier}:{r['clause']}", "comment": r.get("rationale", "")})
         return {"ok": True, "playbook": pb, "passed": not any(t["tier"] == "red" for t in triage), "triage": triage, "redline_edits": edits, "findings": fnds}
 
     raise KeyError(f"Unknown playbook '{playbook}'.")

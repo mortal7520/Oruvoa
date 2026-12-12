@@ -6,82 +6,262 @@ import contextlib
 import datetime as _dt
 import hashlib
 import json
+import os
+import re
 import sqlite3
+import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set
 
 from .manifest import resolve_data_dir
 
-_SCHEMA_BASE_SQL = """
-CREATE TABLE IF NOT EXISTS writing_memories (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    slug TEXT UNIQUE NOT NULL,
-    domain_id TEXT NOT NULL DEFAULT 'general',
-    title TEXT NOT NULL,
-    body TEXT NOT NULL,
-    tags_json TEXT NOT NULL DEFAULT '[]',
-    trust_tier TEXT NOT NULL DEFAULT 'draft',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS wh_diff_rules (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    rule_key TEXT UNIQUE NOT NULL,
-    domain_id TEXT NOT NULL DEFAULT 'general',
-    before_pat TEXT NOT NULL,
-    after_pat TEXT NOT NULL,
-    rationale TEXT NOT NULL DEFAULT '',
-    enabled INTEGER NOT NULL DEFAULT 1,
-    hits INTEGER NOT NULL DEFAULT 1,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS kb_notes (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    rel_path TEXT UNIQUE NOT NULL,
-    slug TEXT NOT NULL,
-    title TEXT NOT NULL,
-    content TEXT NOT NULL,
-    source_url TEXT NOT NULL DEFAULT '',
-    sha256 TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS origin_trail (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    doc_id TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    char_delta INTEGER NOT NULL DEFAULT 0,
-    prev_hash TEXT NOT NULL,
-    event_hash TEXT NOT NULL,
-    meta_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS wh_audit_runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    domain_id TEXT NOT NULL,
-    passed INTEGER NOT NULL,
-    blocking_count INTEGER NOT NULL DEFAULT 0,
-    summary_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS wh_cite_cache (
-    doi TEXT PRIMARY KEY,
-    title TEXT NOT NULL DEFAULT '',
-    year INTEGER NOT NULL DEFAULT 0,
-    retracted INTEGER NOT NULL DEFAULT 0,
-    pulled INTEGER NOT NULL DEFAULT 0,
-    notice_doi TEXT NOT NULL DEFAULT '',
-    source TEXT NOT NULL DEFAULT 'cache',
-    checked_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS wh_telemetry (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    doc_id TEXT NOT NULL,
-    platform TEXT NOT NULL,
-    metrics_json TEXT NOT NULL,
-    comments_json TEXT NOT NULL DEFAULT '[]',
-    recorded_at TEXT NOT NULL
-);
-"""
+_SCHEMA_VERSION = 2
+_KB_LOCKS_GUARD = threading.Lock()
+_KB_THREAD_LOCKS: Dict[str, threading.RLock] = {}
+
+_SCHEMA_BASE_STATEMENTS: tuple[str, ...] = (
+    """CREATE TABLE IF NOT EXISTS writing_memories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        slug TEXT UNIQUE NOT NULL,
+        domain_id TEXT NOT NULL DEFAULT 'general',
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        trust_tier TEXT NOT NULL DEFAULT 'draft',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS wh_diff_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        rule_key TEXT UNIQUE NOT NULL,
+        domain_id TEXT NOT NULL DEFAULT 'general',
+        before_pat TEXT NOT NULL,
+        after_pat TEXT NOT NULL,
+        rationale TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        hits INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS kb_notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kb_id TEXT NOT NULL DEFAULT '',
+        rel_path TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        source_url TEXT NOT NULL DEFAULT '',
+        sha256 TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        UNIQUE(kb_id, rel_path)
+    )""",
+    """CREATE TABLE IF NOT EXISTS origin_trail (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        doc_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        char_delta INTEGER NOT NULL DEFAULT 0,
+        prev_hash TEXT NOT NULL,
+        event_hash TEXT NOT NULL,
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS wh_audit_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        domain_id TEXT NOT NULL,
+        passed INTEGER NOT NULL,
+        blocking_count INTEGER NOT NULL DEFAULT 0,
+        summary_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS wh_cite_cache (
+        doi TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        year INTEGER NOT NULL DEFAULT 0,
+        retracted INTEGER NOT NULL DEFAULT 0,
+        pulled INTEGER NOT NULL DEFAULT 0,
+        notice_doi TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'cache',
+        checked_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS wh_telemetry (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        doc_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        metrics_json TEXT NOT NULL,
+        comments_json TEXT NOT NULL DEFAULT '[]',
+        recorded_at TEXT NOT NULL
+    )""",
+)
+
+
+def kb_root_id(kb_dir: Optional[Path | str]) -> str:
+    """Stable scope key for isolating KB notes per root directory."""
+    if kb_dir is None or not str(kb_dir).strip():
+        return ""
+    norm = str(Path(kb_dir).resolve())
+    if os.name == "nt":
+        norm = norm.lower()
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
+@contextlib.contextmanager
+def kb_dir_lock(kb_dir: Path, *, timeout_sec: float = 10.0) -> Iterator[None]:
+    """Cross-thread and cross-process exclusive lock scoped to one KB root directory."""
+    root = Path(kb_dir).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    key = str(root).lower() if os.name == "nt" else str(root)
+    with _KB_LOCKS_GUARD:
+        tlock = _KB_THREAD_LOCKS.setdefault(key, threading.RLock())
+    lock_file = root / ".writehub.kb.lock"
+    with tlock:
+        fh = lock_file.open("a+b")
+        locked = False
+        deadline = time.monotonic() + max(0.5, float(timeout_sec))
+        try:
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out acquiring KB write lock for {root}")
+                    time.sleep(0.02)
+            yield
+        finally:
+            if locked:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            fh.close()
+
+
+def _extract_note_body(raw_text: str) -> str:
+    norm = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    m = re.match(r"\A\ufeff?---\n[\s\S]*?\n---(?:\n|$)", norm)
+    return norm[m.end() :].strip() if m else norm.strip()
+
+
+def _extract_fm_field(raw_text: str, field_name: str) -> str:
+    norm = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    m = re.match(r"\A\ufeff?---\n([\s\S]*?)\n---(?:\n|$)", norm)
+    if not m:
+        return ""
+    fm = m.group(1)
+    fm_m = re.search(rf"(?m)^{re.escape(field_name)}:\s*(.+?)\s*$", fm)
+    return fm_m.group(1).strip() if fm_m else ""
+
+
+def _is_unmodified_duplicate(old_raw: str, content_sha: str, expected_body_sha: str) -> bool:
+    old_csha = _extract_fm_field(old_raw, "sha256")
+    if old_csha != content_sha:
+        return False
+    actual_bsha = hashlib.sha256(_extract_note_body(old_raw).encode("utf-8")).hexdigest()[:16]
+    old_bsha = _extract_fm_field(old_raw, "body_sha256")
+    if old_bsha:
+        return actual_bsha == old_bsha and actual_bsha == expected_body_sha
+    return actual_bsha == expected_body_sha
+
+
+def write_kb_note_atomic(
+    kb_dir: Path,
+    *,
+    title: str,
+    content: str,
+    source_url: str = "",
+    tags: Sequence[str] = (),
+    subdir: str = "sources",
+    extractor: str = "inline",
+    store: Optional["WriteHubStore"] = None,
+) -> Dict[str, Any]:
+    """Canonical tamper-safe & concurrency-safe Obsidian note writer shared by Knowledge and Intake."""
+    Path(kb_dir).mkdir(parents=True, exist_ok=True)
+    root = Path(kb_dir).resolve()
+    target_dir = (root / subdir).resolve()
+    try:
+        target_dir.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("subdir escapes kb_dir") from exc
+    clean_title = re.sub(r"[\r\n]+", " ", title or "Note").strip() or "Note"
+    clean_url = re.sub(r"[\r\n]+", " ", source_url or "").strip()
+    tag_s = ", ".join(dict.fromkeys(re.sub(r"[\r\n]+", " ", str(t)).strip() for t in tags if str(t).strip()))
+    base_slug = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "-", (title or "note").strip().lower()).strip("-")[:64] or "note"
+    sha = hashlib.sha256((content or "").encode("utf-8")).hexdigest()[:16]
+    rendered_body = f"# {clean_title}\n\n{(content or '').strip()}".strip()
+    body_sha = hashlib.sha256(rendered_body.encode("utf-8")).hexdigest()[:16]
+    now_iso = _now_iso()
+
+    with kb_dir_lock(root):
+        target_dir.mkdir(parents=True, exist_ok=True)
+        slug = base_slug
+        note_path = target_dir / f"{slug}.md"
+        preserved_existing = ""
+        if note_path.is_file():
+            old_raw = note_path.read_text(encoding="utf-8", errors="replace")
+            if not _is_unmodified_duplicate(old_raw, sha, body_sha):
+                preserved_existing = str(note_path)
+                cand_slug = f"{base_slug}-{sha[:6]}"
+                cand_path = target_dir / f"{cand_slug}.md"
+                ver = 2
+                while cand_path.is_file():
+                    cand_raw = cand_path.read_text(encoding="utf-8", errors="replace")
+                    if _is_unmodified_duplicate(cand_raw, sha, body_sha):
+                        break
+                    cand_slug = f"{base_slug}-{sha[:6]}-v{ver}"
+                    cand_path = target_dir / f"{cand_slug}.md"
+                    ver += 1
+                slug = cand_slug
+                note_path = cand_path
+
+        fm = [
+            "---",
+            f'title: "{clean_title.replace(chr(34), chr(39))}"',
+            f"source_url: {clean_url}",
+            f"extractor: {extractor}",
+            f"updated_at: {now_iso}",
+            f"sha256: {sha}",
+            f"body_sha256: {body_sha}",
+            f"tags: [{tag_s}]",
+            "---",
+            "",
+            rendered_body,
+            "",
+        ]
+        full_text = "\n".join(fm)
+        tmp_note = target_dir / f".{slug}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        tmp_note.write_text(full_text, encoding="utf-8", newline="\n")
+        os.replace(tmp_note, note_path)
+
+        rel = note_path.relative_to(root).as_posix()
+        idx_path = root / "index.md"
+        line = f"- [[{slug}]] (`{rel}`) - {clean_title}"
+        existing = idx_path.read_text(encoding="utf-8") if idx_path.is_file() else "# Knowledge Base Index\n\n"
+        if f"- [[{slug}]] (`{rel}`)" not in existing:
+            tmp_idx = root / f".index.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+            tmp_idx.write_text(existing.rstrip() + "\n" + line + "\n", encoding="utf-8", newline="\n")
+            os.replace(tmp_idx, idx_path)
+
+        if store is not None:
+            store.upsert_kb_note(rel, slug, title, content or "", source_url=source_url, sha256=sha, kb_id=kb_root_id(root))
+
+    out: Dict[str, Any] = {"ok": True, "slug": slug, "path": str(note_path), "rel_path": rel, "sha256": sha, "body_sha256": body_sha}
+    if preserved_existing:
+        out["preserved_existing"] = preserved_existing
+    return out
 
 
 def _now_iso() -> str:
@@ -117,87 +297,127 @@ class WriteHubStore:
             conn.close()
 
     def _init_schema(self) -> None:
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA busy_timeout=15000;")
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
-            conn.executescript(_SCHEMA_BASE_SQL)
-            cols = {r["name"] for r in conn.execute("PRAGMA table_info(writing_memories)").fetchall()}
-            if "trust_tier" not in cols and cols:
-                conn.execute("ALTER TABLE writing_memories ADD COLUMN trust_tier TEXT NOT NULL DEFAULT 'draft'")
-                cols.add("trust_tier")
-            self._mem_cols = cols
-
-            # Keep kb_notes_fts on default unicode61 (1-2 char English/code tokens) and kb_notes_cjk_fts on trigram (CJK).
-            existing_fts = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='kb_notes_fts'").fetchone()
-            created_main_fts = False
-            if existing_fts is None:
-                conn.execute(
-                    "CREATE VIRTUAL TABLE kb_notes_fts USING fts5("
-                    "rel_path, slug, title, content, content='kb_notes', content_rowid='id')"
-                )
-                created_main_fts = True
-
-            existing_cjk = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_notes_cjk_fts'").fetchone()
-            created_cjk_fts = False
+            # Acquire exclusive write lock (BEGIN IMMEDIATE) so concurrent first-start & crash recovery are atomic.
+            conn.execute("BEGIN IMMEDIATE")
             try:
-                if existing_cjk is None:
+                user_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                for stmt in _SCHEMA_BASE_STATEMENTS:
+                    conn.execute(stmt)
+
+                cols = {r["name"] for r in conn.execute("PRAGMA table_info(writing_memories)").fetchall()}
+                if "trust_tier" not in cols and cols:
+                    conn.execute("ALTER TABLE writing_memories ADD COLUMN trust_tier TEXT NOT NULL DEFAULT 'draft'")
+                    cols.add("trust_tier")
+                self._mem_cols = cols
+
+                # Upgrade legacy kb_notes (missing kb_id or UNIQUE(kb_id, rel_path)) cleanly inside this transaction.
+                kb_cols = {r["name"] for r in conn.execute("PRAGMA table_info(kb_notes)").fetchall()}
+                needs_kb_rebuild = "kb_id" not in kb_cols
+                if needs_kb_rebuild:
+                    for trig in ("kb_notes_fts_ai", "kb_notes_fts_ad", "kb_notes_fts_au", "kb_notes_cjk_ai", "kb_notes_cjk_ad", "kb_notes_cjk_au"):
+                        conn.execute(f"DROP TRIGGER IF EXISTS {trig}")
+                    conn.execute("DROP TABLE IF EXISTS kb_notes_fts")
+                    conn.execute("DROP TABLE IF EXISTS kb_notes_cjk_fts")
                     conn.execute(
-                        "CREATE VIRTUAL TABLE kb_notes_cjk_fts USING fts5("
-                        "rel_path, slug, title, content, content='kb_notes', content_rowid='id', tokenize='trigram')"
+                        """CREATE TABLE kb_notes_v2 (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            kb_id TEXT NOT NULL DEFAULT '',
+                            rel_path TEXT NOT NULL,
+                            slug TEXT NOT NULL,
+                            title TEXT NOT NULL,
+                            content TEXT NOT NULL,
+                            source_url TEXT NOT NULL DEFAULT '',
+                            sha256 TEXT NOT NULL DEFAULT '',
+                            updated_at TEXT NOT NULL,
+                            UNIQUE(kb_id, rel_path)
+                        )"""
                     )
-                    created_cjk_fts = True
-                self._has_trigram = True
-            except sqlite3.OperationalError:
-                self._has_trigram = False
+                    conn.execute(
+                        "INSERT INTO kb_notes_v2(id, kb_id, rel_path, slug, title, content, source_url, sha256, updated_at) "
+                        "SELECT id, '', rel_path, slug, title, content, source_url, sha256, updated_at FROM kb_notes"
+                    )
+                    conn.execute("DROP TABLE kb_notes")
+                    conn.execute("ALTER TABLE kb_notes_v2 RENAME TO kb_notes")
 
-            # Transactional FTS5 sync triggers prevent external-content corruption across crashes / v8->v9 upgrades.
-            conn.executescript(
-                """
-                CREATE TRIGGER IF NOT EXISTS kb_notes_fts_ai AFTER INSERT ON kb_notes BEGIN
-                    INSERT INTO kb_notes_fts(rowid, rel_path, slug, title, content)
-                    VALUES (new.id, new.rel_path, new.slug, new.title, new.content);
-                END;
-                CREATE TRIGGER IF NOT EXISTS kb_notes_fts_ad AFTER DELETE ON kb_notes BEGIN
-                    INSERT INTO kb_notes_fts(kb_notes_fts, rowid, rel_path, slug, title, content)
-                    VALUES ('delete', old.id, old.rel_path, old.slug, old.title, old.content);
-                END;
-                CREATE TRIGGER IF NOT EXISTS kb_notes_fts_au AFTER UPDATE ON kb_notes BEGIN
-                    INSERT INTO kb_notes_fts(kb_notes_fts, rowid, rel_path, slug, title, content)
-                    VALUES ('delete', old.id, old.rel_path, old.slug, old.title, old.content);
-                    INSERT INTO kb_notes_fts(rowid, rel_path, slug, title, content)
-                    VALUES (new.id, new.rel_path, new.slug, new.title, new.content);
-                END;
-                """
-            )
-            if self._has_trigram:
-                conn.executescript(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS kb_notes_cjk_ai AFTER INSERT ON kb_notes BEGIN
-                        INSERT INTO kb_notes_cjk_fts(rowid, rel_path, slug, title, content)
-                        VALUES (new.id, new.rel_path, new.slug, new.title, new.content);
-                    END;
-                    CREATE TRIGGER IF NOT EXISTS kb_notes_cjk_ad AFTER DELETE ON kb_notes BEGIN
-                        INSERT INTO kb_notes_cjk_fts(kb_notes_cjk_fts, rowid, rel_path, slug, title, content)
-                        VALUES ('delete', old.id, old.rel_path, old.slug, old.title, old.content);
-                    END;
-                    CREATE TRIGGER IF NOT EXISTS kb_notes_cjk_au AFTER UPDATE ON kb_notes BEGIN
-                        INSERT INTO kb_notes_cjk_fts(kb_notes_cjk_fts, rowid, rel_path, slug, title, content)
-                        VALUES ('delete', old.id, old.rel_path, old.slug, old.title, old.content);
-                        INSERT INTO kb_notes_cjk_fts(rowid, rel_path, slug, title, content)
-                        VALUES (new.id, new.rel_path, new.slug, new.title, new.content);
-                    END;
-                    """
-                )
+                existing_fts = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_notes_fts'").fetchone()
+                created_main_fts = False
+                if existing_fts is None:
+                    conn.execute(
+                        "CREATE VIRTUAL TABLE kb_notes_fts USING fts5("
+                        "rel_path, slug, title, content, content='kb_notes', content_rowid='id')"
+                    )
+                    created_main_fts = True
 
-            # Rebuild newly added FTS5 indexes when upgrading a pre-existing v8 DB that already has kb_notes rows.
-            has_rows = conn.execute("SELECT 1 FROM kb_notes LIMIT 1").fetchone() is not None
-            if has_rows and created_main_fts:
-                conn.execute("INSERT INTO kb_notes_fts(kb_notes_fts) VALUES ('rebuild')")
-            if has_rows and created_cjk_fts and self._has_trigram:
-                conn.execute("INSERT INTO kb_notes_cjk_fts(kb_notes_cjk_fts) VALUES ('rebuild')")
-            conn.commit()
+                existing_cjk = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_notes_cjk_fts'").fetchone()
+                created_cjk_fts = False
+                try:
+                    if existing_cjk is None:
+                        conn.execute(
+                            "CREATE VIRTUAL TABLE kb_notes_cjk_fts USING fts5("
+                            "rel_path, slug, title, content, content='kb_notes', content_rowid='id', tokenize='trigram')"
+                        )
+                        created_cjk_fts = True
+                    self._has_trigram = True
+                except sqlite3.OperationalError:
+                    self._has_trigram = False
+
+                for trig_sql in (
+                    """CREATE TRIGGER IF NOT EXISTS kb_notes_fts_ai AFTER INSERT ON kb_notes BEGIN
+                        INSERT INTO kb_notes_fts(rowid, rel_path, slug, title, content)
+                        VALUES (new.id, new.rel_path, new.slug, new.title, new.content);
+                    END""",
+                    """CREATE TRIGGER IF NOT EXISTS kb_notes_fts_ad AFTER DELETE ON kb_notes BEGIN
+                        INSERT INTO kb_notes_fts(kb_notes_fts, rowid, rel_path, slug, title, content)
+                        VALUES ('delete', old.id, old.rel_path, old.slug, old.title, old.content);
+                    END""",
+                    """CREATE TRIGGER IF NOT EXISTS kb_notes_fts_au AFTER UPDATE ON kb_notes BEGIN
+                        INSERT INTO kb_notes_fts(kb_notes_fts, rowid, rel_path, slug, title, content)
+                        VALUES ('delete', old.id, old.rel_path, old.slug, old.title, old.content);
+                        INSERT INTO kb_notes_fts(rowid, rel_path, slug, title, content)
+                        VALUES (new.id, new.rel_path, new.slug, new.title, new.content);
+                    END""",
+                ):
+                    conn.execute(trig_sql)
+
+                if self._has_trigram:
+                    for trig_sql in (
+                        """CREATE TRIGGER IF NOT EXISTS kb_notes_cjk_ai AFTER INSERT ON kb_notes BEGIN
+                            INSERT INTO kb_notes_cjk_fts(rowid, rel_path, slug, title, content)
+                            VALUES (new.id, new.rel_path, new.slug, new.title, new.content);
+                        END""",
+                        """CREATE TRIGGER IF NOT EXISTS kb_notes_cjk_ad AFTER DELETE ON kb_notes BEGIN
+                            INSERT INTO kb_notes_cjk_fts(kb_notes_cjk_fts, rowid, rel_path, slug, title, content)
+                            VALUES ('delete', old.id, old.rel_path, old.slug, old.title, old.content);
+                        END""",
+                        """CREATE TRIGGER IF NOT EXISTS kb_notes_cjk_au AFTER UPDATE ON kb_notes BEGIN
+                            INSERT INTO kb_notes_cjk_fts(kb_notes_cjk_fts, rowid, rel_path, slug, title, content)
+                            VALUES ('delete', old.id, old.rel_path, old.slug, old.title, old.content);
+                            INSERT INTO kb_notes_cjk_fts(rowid, rel_path, slug, title, content)
+                            VALUES (new.id, new.rel_path, new.slug, new.title, new.content);
+                        END""",
+                    ):
+                        conn.execute(trig_sql)
+
+                # Always rebuild FTS when migrating from user_version < _SCHEMA_VERSION or newly creating FTS tables.
+                needs_rebuild = (user_ver < _SCHEMA_VERSION) or needs_kb_rebuild or created_main_fts or created_cjk_fts
+                has_rows = conn.execute("SELECT 1 FROM kb_notes LIMIT 1").fetchone() is not None
+                if has_rows and needs_rebuild:
+                    conn.execute("INSERT INTO kb_notes_fts(kb_notes_fts) VALUES ('rebuild')")
+                    if self._has_trigram:
+                        conn.execute("INSERT INTO kb_notes_cjk_fts(kb_notes_cjk_fts) VALUES ('rebuild')")
+                if user_ver < _SCHEMA_VERSION:
+                    conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
         finally:
             conn.close()
 
@@ -270,11 +490,12 @@ class WriteHubStore:
         *,
         source_url: str = "",
         sha256: str = "",
+        kb_id: str = "",
         rebuild_fts: bool = True,
     ) -> None:
         now = _now_iso()
         with self._connect() as conn:
-            old = conn.execute("SELECT id FROM kb_notes WHERE rel_path = ?", (rel_path,)).fetchone()
+            old = conn.execute("SELECT id FROM kb_notes WHERE kb_id = ? AND rel_path = ?", (kb_id, rel_path)).fetchone()
             try:
                 if old:
                     conn.execute(
@@ -283,11 +504,10 @@ class WriteHubStore:
                     )
                 else:
                     conn.execute(
-                        "INSERT INTO kb_notes(rel_path, slug, title, content, source_url, sha256, updated_at) VALUES (?,?,?,?,?,?,?)",
-                        (rel_path, slug, title, content, source_url, sha256, now),
+                        "INSERT INTO kb_notes(kb_id, rel_path, slug, title, content, source_url, sha256, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                        (kb_id, rel_path, slug, title, content, source_url, sha256, now),
                     )
             except sqlite3.DatabaseError:
-                # Self-heal external-content FTS5 index if an external tool left it out of sync.
                 conn.execute("INSERT INTO kb_notes_fts(kb_notes_fts) VALUES ('rebuild')")
                 if self._has_trigram:
                     conn.execute("INSERT INTO kb_notes_cjk_fts(kb_notes_cjk_fts) VALUES ('rebuild')")
@@ -298,9 +518,18 @@ class WriteHubStore:
                     )
                 else:
                     conn.execute(
-                        "INSERT INTO kb_notes(rel_path, slug, title, content, source_url, sha256, updated_at) VALUES (?,?,?,?,?,?,?)",
-                        (rel_path, slug, title, content, source_url, sha256, now),
+                        "INSERT INTO kb_notes(kb_id, rel_path, slug, title, content, source_url, sha256, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                        (kb_id, rel_path, slug, title, content, source_url, sha256, now),
                     )
+
+    def prune_kb_notes(self, keep_rel_paths: Set[str], *, kb_id: str = "") -> int:
+        """Delete stale kb_notes rows in kb_id that no longer exist on disk (triggers sync FTS5)."""
+        with self._connect() as conn:
+            existing = [str(r["rel_path"]) for r in conn.execute("SELECT rel_path FROM kb_notes WHERE kb_id = ?", (kb_id,)).fetchall()]
+            stale = [rp for rp in existing if rp not in keep_rel_paths]
+            for rp in stale:
+                conn.execute("DELETE FROM kb_notes WHERE kb_id = ? AND rel_path = ?", (kb_id, rp))
+            return len(stale)
 
     def rebuild_kb_fts(self) -> None:
         with self._connect() as conn:
@@ -311,46 +540,48 @@ class WriteHubStore:
                 except sqlite3.OperationalError:
                     pass
 
-    def search_kb_fts(self, query: str, *, limit: int = 8) -> List[Dict[str, Any]]:
+    def search_kb_fts(self, query: str, *, limit: int = 8, kb_id: Optional[str] = None) -> List[Dict[str, Any]]:
         q = (query or "").strip()
         if not q:
             return []
         lim = max(1, int(limit))
         has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in q)
         safe_q = " ".join(f'"{tok}"' for tok in q.replace('"', " ").split() if tok)
+        scope_sql = " AND n.kb_id = ?" if kb_id is not None else ""
+        scope_params: tuple[Any, ...] = (kb_id,) if kb_id is not None else ()
         with self._connect(write=False) as conn:
-            # Prefer trigram index for CJK queries (>=3 chars), then standard FTS5, then bounded LIKE fallback.
             if has_cjk and self._has_trigram and len(q) >= 3:
                 try:
                     rows = conn.execute(
-                        "SELECT n.rel_path, n.slug, n.title, substr(n.content,1,400) AS excerpt, n.source_url, n.sha256 "
+                        "SELECT n.rel_path, n.slug, n.title, substr(n.content,1,400) AS excerpt, n.source_url, n.sha256, n.kb_id "
                         "FROM kb_notes_cjk_fts f JOIN kb_notes n ON f.rowid = n.id "
-                        "WHERE kb_notes_cjk_fts MATCH ? ORDER BY bm25(kb_notes_cjk_fts) LIMIT ?",
-                        (safe_q, lim),
+                        f"WHERE kb_notes_cjk_fts MATCH ?{scope_sql} ORDER BY bm25(kb_notes_cjk_fts) LIMIT ?",
+                        (safe_q, *scope_params, lim),
                     ).fetchall()
                     if rows:
-                        return [dict(r) for r in rows]
+                        return [{**dict(r), "index_backend": "fts5_trigram"} for r in rows]
                 except sqlite3.OperationalError:
                     pass
             try:
                 rows = conn.execute(
-                    "SELECT n.rel_path, n.slug, n.title, substr(n.content,1,400) AS excerpt, n.source_url, n.sha256 "
+                    "SELECT n.rel_path, n.slug, n.title, substr(n.content,1,400) AS excerpt, n.source_url, n.sha256, n.kb_id "
                     "FROM kb_notes_fts f JOIN kb_notes n ON f.rowid = n.id "
-                    "WHERE kb_notes_fts MATCH ? ORDER BY bm25(kb_notes_fts) LIMIT ?",
-                    (safe_q, lim),
+                    f"WHERE kb_notes_fts MATCH ?{scope_sql} ORDER BY bm25(kb_notes_fts) LIMIT ?",
+                    (safe_q, *scope_params, lim),
                 ).fetchall()
                 if rows:
-                    return [dict(r) for r in rows]
+                    return [{**dict(r), "index_backend": "fts5_unicode61"} for r in rows]
             except sqlite3.OperationalError:
                 pass
             esc = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             like = f"%{esc}%"
+            like_scope = "kb_id = ? AND " if kb_id is not None else ""
             rows = conn.execute(
-                "SELECT rel_path, slug, title, substr(content,1,400) AS excerpt, source_url, sha256 "
-                "FROM kb_notes WHERE title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' LIMIT ?",
-                (like, like, lim),
+                "SELECT rel_path, slug, title, substr(content,1,400) AS excerpt, source_url, sha256, kb_id "
+                f"FROM kb_notes WHERE {like_scope}(title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\') LIMIT ?",
+                (*scope_params, like, like, lim),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [{**dict(r), "index_backend": "like_fallback"} for r in rows]
 
     def save_diff_rule(self, before: str, after: str, *, domain: str = "general", rationale: str = "") -> Dict[str, Any]:
         key = hashlib.sha256(f"{domain}|{before}|{after}".encode("utf-8")).hexdigest()[:16]
@@ -508,4 +739,4 @@ class WriteHubStore:
             )
 
 
-__all__ = ["WriteHubStore"]
+__all__ = ["WriteHubStore", "kb_dir_lock", "kb_root_id", "write_kb_note_atomic"]

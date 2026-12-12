@@ -51,18 +51,25 @@ def convert_weavon(
     in_ext = ext_map.get(src_f, src_f)
     out_ext = ext_map.get(dst_f, dst_f)
 
+    import os
+
+    target_out = Path(out_path).resolve() if out_path is not None else None
     with tempfile.TemporaryDirectory() as tmp:
         in_p = Path(tmp) / f"in.{in_ext}"
         in_p.write_text(text or "", encoding="utf-8", newline="")
-        out_p = out_path if out_path is not None else (Path(tmp) / f"out.{out_ext}")
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [exe, "--sandbox=true", "--offline", f"--resource-path={tmp}", str(in_p), "-f", src_f, "-t", dst_f, "-o", str(out_p)]
+        stage_out = Path(tmp) / f"out.{out_ext}"
+        cmd = [exe, "--sandbox=true", "--offline", f"--resource-path={tmp}", str(in_p), "-f", src_f, "-t", dst_f, "-o", str(stage_out)]
         if dst_f == "pdf" and pdf_check:
             cmd.append("--pdf-check")
         res = run_subprocess(cmd, cwd=Path(tmp), timeout_sec=35.0)
-        if res["status"] != "ok" or not out_p.is_file():
+        if res["status"] != "ok" or not stage_out.is_file():
             return {"ok": False, "status": res["status"], "engine": "weavon", "available": True, "error": (res["stderr"] or res["stdout"]).strip()[:400]}
-        raw = out_p.read_bytes()
+        raw = stage_out.read_bytes()
+        if target_out is not None:
+            target_out.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst = target_out.parent / f".{target_out.name}.{os.getpid()}.tmp"
+            tmp_dst.write_bytes(raw)
+            os.replace(tmp_dst, target_out)
         is_text = dst_f in _WEAVON_TEXT_FMTS
         return {
             "ok": True,
@@ -73,7 +80,7 @@ def convert_weavon(
             "from_format": src_f,
             "to_format": dst_f,
             "byte_length": len(raw),
-            "out_path": str(out_path) if out_path else "",
+            "out_path": str(target_out) if target_out else "",
             "text": raw.decode("utf-8", errors="replace") if is_text else "",
             "content_base64": "" if is_text else base64.b64encode(raw).decode("ascii"),
         }
@@ -123,18 +130,25 @@ def diff_weavon(
         raise ValueError(f"Unsupported weavon diff output: {to_fmt}")
     safe_author = re.sub(r"[\r\n]", " ", author or "WriteHub Editor").strip()[:60] or "WriteHub Editor"
     ext = "md" if dst_f in ("criticmarkup", "markdown") else dst_f
+    import os
+
+    target_out = Path(out_path).resolve() if out_path is not None else None
     with tempfile.TemporaryDirectory() as tmp:
         old_p = Path(tmp) / "old.md"
         new_p = Path(tmp) / "new.md"
         old_p.write_text(before_text or "", encoding="utf-8", newline="")
         new_p.write_text(after_text or "", encoding="utf-8", newline="")
-        out_p = out_path if out_path is not None else (Path(tmp) / f"diff.{ext}")
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [exe, "diff", str(old_p), str(new_p), "-f", "markdown", "-t", dst_f, f"--author={safe_author}", "-o", str(out_p)]
+        stage_out = Path(tmp) / f"diff.{ext}"
+        cmd = [exe, "diff", str(old_p), str(new_p), "-f", "markdown", "-t", dst_f, f"--author={safe_author}", "-o", str(stage_out)]
         res = run_subprocess(cmd, cwd=Path(tmp), timeout_sec=30.0)
-        if res["status"] != "ok" or not out_p.is_file():
+        if res["status"] != "ok" or not stage_out.is_file():
             return {"ok": False, "status": res["status"], "engine": "weavon", "error": (res["stderr"] or res["stdout"]).strip()[:400]}
-        raw = out_p.read_bytes()
+        raw = stage_out.read_bytes()
+        if target_out is not None:
+            target_out.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst = target_out.parent / f".{target_out.name}.{os.getpid()}.tmp"
+            tmp_dst.write_bytes(raw)
+            os.replace(tmp_dst, target_out)
         is_bin = dst_f in ("docx", "pdf")
         return {
             "ok": True,
@@ -142,7 +156,7 @@ def diff_weavon(
             "engine": "weavon_diff",
             "format": dst_f,
             "byte_length": len(raw),
-            "out_path": str(out_path) if out_path else "",
+            "out_path": str(target_out) if target_out else "",
             "text": "" if is_bin else raw.decode("utf-8", errors="replace"),
             "content_base64": base64.b64encode(raw).decode("ascii") if is_bin else "",
         }
@@ -222,16 +236,23 @@ def rasterize_svg_resvg(svg_text: str, *, width: int = 1080, out_png: Optional[P
     exe = find_binary("resvg")
     if not exe:
         return {"ok": False, "status": "unavailable", "engine": "resvg", "available": False, "error": "resvg binary not installed"}
+    import os
+
     w = max(120, min(4096, int(width)))
+    target_out = Path(out_png).resolve() if out_png is not None else None
     with tempfile.TemporaryDirectory() as tmp:
         in_svg = Path(tmp) / "card.svg"
-        out_f = out_png if out_png is not None else (Path(tmp) / "card.png")
-        out_f.parent.mkdir(parents=True, exist_ok=True)
+        stage_out = Path(tmp) / "card.png"
         in_svg.write_text(svg_text or "", encoding="utf-8", newline="")
-        res = run_subprocess([exe, "--resources-dir", tmp, "--width", str(w), str(in_svg), str(out_f)], cwd=Path(tmp), timeout_sec=20.0)
-        if res["status"] != "ok" or not out_f.is_file():
+        res = run_subprocess([exe, "--resources-dir", tmp, "--width", str(w), str(in_svg), str(stage_out)], cwd=Path(tmp), timeout_sec=20.0)
+        if res["status"] != "ok" or not stage_out.is_file():
             return {"ok": False, "status": res["status"], "engine": "resvg", "available": True, "error": (res["stderr"] or res["stdout"]).strip()[:400]}
-        raw = out_f.read_bytes()
+        raw = stage_out.read_bytes()
+        if target_out is not None:
+            target_out.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst = target_out.parent / f".{target_out.name}.{os.getpid()}.tmp"
+            tmp_dst.write_bytes(raw)
+            os.replace(tmp_dst, target_out)
         return {
             "ok": True,
             "status": "ok",
@@ -240,7 +261,7 @@ def rasterize_svg_resvg(svg_text: str, *, width: int = 1080, out_png: Optional[P
             "license": "MIT OR Apache-2.0",
             "width": w,
             "byte_length": len(raw),
-            "out_path": str(out_png) if out_png else "",
+            "out_path": str(target_out) if target_out else "",
             "png_base64": base64.b64encode(raw).decode("ascii"),
         }
 
@@ -254,19 +275,26 @@ def compile_ink(ink_text: str, *, out_json: Optional[Path] = None) -> Dict[str, 
     exe = find_binary("inklecate")
     if not exe:
         return {"ok": False, "status": "unavailable", "engine": "inklecate", "available": False, "error": "inklecate binary not installed"}
+    import os
+
+    target_out = Path(out_json).resolve() if out_json is not None else None
     with tempfile.TemporaryDirectory() as tmp:
         in_f = Path(tmp) / "story.ink"
-        out_f = out_json if out_json is not None else (Path(tmp) / "story.ink.json")
-        out_f.parent.mkdir(parents=True, exist_ok=True)
+        stage_out = Path(tmp) / "story.ink.json"
         in_f.write_text(ink_text or "", encoding="utf-8", newline="")
-        res = run_subprocess([exe, "-o", str(out_f), str(in_f)], cwd=Path(tmp), timeout_sec=20.0)
-        if res["status"] != "ok" or not out_f.is_file():
+        res = run_subprocess([exe, "-o", str(stage_out), str(in_f)], cwd=Path(tmp), timeout_sec=20.0)
+        if res["status"] != "ok" or not stage_out.is_file():
             return {"ok": False, "status": res["status"], "engine": "inklecate", "available": True, "error": (res["stderr"] or res["stdout"]).strip()[:400]}
-        raw = out_f.read_text(encoding="utf-8-sig", errors="replace")
+        raw = stage_out.read_text(encoding="utf-8-sig", errors="replace")
         try:
             parsed = json.loads(raw)
         except ValueError as exc:
             return {"ok": False, "status": "error", "engine": "inklecate", "available": True, "error": f"Invalid Ink JSON output: {exc}"}
+        if target_out is not None:
+            target_out.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst = target_out.parent / f".{target_out.name}.{os.getpid()}.tmp"
+            tmp_dst.write_text(raw, encoding="utf-8", newline="")
+            os.replace(tmp_dst, target_out)
         return {
             "ok": True,
             "status": "ok",
@@ -275,7 +303,7 @@ def compile_ink(ink_text: str, *, out_json: Optional[Path] = None) -> Dict[str, 
             "license": "MIT",
             "ink_version": parsed.get("inkVersion"),
             "byte_length": len(raw.encode("utf-8")),
-            "out_path": str(out_json) if out_json else "",
+            "out_path": str(target_out) if target_out else "",
             "story_json": parsed,
         }
 

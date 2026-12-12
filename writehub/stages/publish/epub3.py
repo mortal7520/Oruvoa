@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from ...kernel.doc import clean_xml_text, strip_frontmatter
+from ...kernel.doc import clean_xml_text, iter_markdown_blocks, strip_frontmatter
 from ...kernel.manifest import is_module_enabled
 
 EPUB_MIME = "application/epub+zip"
@@ -44,35 +44,28 @@ def _inline(text: str) -> str:
 
 
 def _md_to_xhtml(md: str) -> str:
-    blocks = [b.strip() for b in re.split(r"\n\s*\n+", (md or "").replace("\r\n", "\n").strip()) if b.strip()]
     out: List[str] = []
-    for blk in blocks:
-        if blk.startswith("```"):
-            lines = blk.splitlines()
-            code = "\n".join(lines[1:-1] if len(lines) >= 2 and lines[-1].strip().startswith("```") else lines[1:])
-            out.append(f"<pre><code>{_esc(code)}</code></pre>")
-        elif blk.startswith("### "):
-            out.append(f"<h3>{_inline(blk[4:].strip())}</h3>")
-        elif blk.startswith("## "):
-            out.append(f"<h2>{_inline(blk[3:].strip())}</h2>")
-        elif blk.startswith("# "):
-            out.append(f"<h1>{_inline(blk[2:].strip())}</h1>")
-        elif blk.startswith("|") and len(blk.splitlines()) >= 2:
-            rows = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in blk.splitlines() if ln.strip().startswith("|")]
-            rows = [r for r in rows if not all(re.fullmatch(r":?-{2,}:?", c or "-") for c in r)]
-            if rows:
-                head = "<tr>" + "".join(f"<th>{_inline(c)}</th>" for c in rows[0]) + "</tr>"
-                body_r = "".join("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in r) + "</tr>" for r in rows[1:])
-                out.append(f"<table><thead>{head}</thead><tbody>{body_r}</tbody></table>")
-        elif all(re.match(r"^(?:[-*]|\d+\.)\s+", ln.strip()) for ln in blk.splitlines() if ln.strip()):
-            tag = "ol" if re.match(r"^\d+\.\s+", blk.splitlines()[0].strip()) else "ul"
-            li_re = re.compile(r"^(?:[-*]|\d+\.)\s+")
-            items = "".join("<li>" + _inline(li_re.sub("", ln.strip())) + "</li>" for ln in blk.splitlines() if ln.strip())
+    for blk in iter_markdown_blocks(md or ""):
+        kind = blk["kind"]
+        if kind == "code":
+            out.append(f"<pre><code>{_esc(blk['content'])}</code></pre>")
+        elif kind == "heading":
+            lvl = min(6, max(1, int(blk["level"])))
+            out.append(f"<h{lvl}>{_inline(blk['text'])}</h{lvl}>")
+        elif kind == "table":
+            head = "<tr>" + "".join(f"<th>{_inline(c)}</th>" for c in blk["headers"]) + "</tr>"
+            body_r = "".join("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in r) + "</tr>" for r in blk["rows"])
+            out.append(f"<table><thead>{head}</thead><tbody>{body_r}</tbody></table>")
+        elif kind == "list":
+            tag = "ol" if blk.get("ordered") else "ul"
+            items = "".join(f"<li>{_inline(it)}</li>" for it in blk["items"])
             out.append(f"<{tag}>{items}</{tag}>")
-        elif blk.startswith(">"):
-            out.append(f"<blockquote><p>{_inline(' '.join(ln.lstrip('> ').strip() for ln in blk.splitlines()))}</p></blockquote>")
+        elif kind == "blockquote":
+            out.append(f"<blockquote><p>{_inline(' '.join(blk['lines']))}</p></blockquote>")
+        elif kind == "math":
+            out.append(f"<p><code>{_esc(blk['content'])}</code></p>")
         else:
-            out.append(f"<p>{_inline(' '.join(ln.strip() for ln in blk.splitlines()))}</p>")
+            out.append(f"<p>{_inline(' '.join(ln.strip() for ln in blk['text'].splitlines()))}</p>")
     return "\n".join(out) or "<p></p>"
 
 
@@ -94,16 +87,16 @@ def compile_epub3(
     else:
         clean = strip_frontmatter(markdown_text or "").strip()
         ch_list, cur_t, cur_b = [], ntitle, []
-        for ln in clean.splitlines():
-            if (m := re.match(r"^#{1,2}\s+(.+)$", ln.strip())):
+        for blk in iter_markdown_blocks(clean):
+            if blk["kind"] == "heading" and int(blk["level"]) <= 2:
                 if cur_b:
-                    ch_list.append((cur_t, "\n".join(cur_b).strip()))
+                    ch_list.append((cur_t, "\n\n".join(cur_b).strip()))
                     cur_b = []
-                cur_t = m.group(1).strip()
+                cur_t = blk["text"].strip()
             else:
-                cur_b.append(ln)
+                cur_b.append(blk["raw"])
         if cur_b or not ch_list:
-            ch_list.append((cur_t, "\n".join(cur_b).strip()))
+            ch_list.append((cur_t, "\n\n".join(cur_b).strip()))
 
     h = hashlib.sha256(f"{ntitle}|{author}|{len(ch_list)}".encode("utf-8")).hexdigest()
     uid = f"urn:uuid:{h[:8]}-{h[8:12]}-4{h[13:16]}-8{h[17:20]}-{h[20:32]}"

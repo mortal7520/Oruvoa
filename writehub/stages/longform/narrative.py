@@ -226,9 +226,37 @@ def fdx_to_fountain(fdx_xml: str) -> Dict[str, Any]:
 
 def build_revision_pages(before: str, after: str, *, color: str = "Blue") -> Dict[str, Any]:
     a_l, b_l = (before or "").splitlines(), (after or "").splitlines()
-    changed = {j for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, a_l, b_l).get_opcodes() if tag != "equal" for j in range(j1, j2)}
-    marked = [f"{ln:<66} *" if i in changed else ln for i, ln in enumerate(b_l)]
-    return {"ok": True, "color": color, "changed_lines": len(changed), "changed_pages": sorted({(i // 52) + 1 for i in changed}), "marked_script": "\n".join(marked)}
+    changed_target: set[int] = set()
+    changed_pages: set[int] = set()
+    deleted_lines = 0
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a_l, b_l).get_opcodes():
+        if tag == "equal":
+            continue
+        if j2 > j1:
+            for j in range(j1, j2):
+                changed_target.add(j)
+                changed_pages.add((j // 52) + 1)
+        if tag in ("delete", "replace") and i2 > i1:
+            if tag == "delete":
+                deleted_lines += i2 - i1
+                if b_l:
+                    anchor = min(j1, len(b_l) - 1)
+                    changed_target.add(anchor)
+                    changed_pages.add((anchor // 52) + 1)
+            for i in range(i1, i2):
+                changed_pages.add((i // 52) + 1)
+    marked = [f"{ln:<66} *" if i in changed_target else ln for i, ln in enumerate(b_l)]
+    total_changed = len(changed_target) + (deleted_lines if not changed_target else 0)
+    if deleted_lines > 0:
+        total_changed = max(total_changed, deleted_lines)
+    return {
+        "ok": True,
+        "color": color,
+        "changed_lines": total_changed,
+        "deleted_lines": deleted_lines,
+        "changed_pages": sorted(changed_pages),
+        "marked_script": "\n".join(marked),
+    }
 
 
 _TIME_MARKER_RE = re.compile(r"(?:第\s*(\d{1,3})\s*天|\bDay\s+(\d{1,3})\b|(19\d{2}|20\d{2})\s*年)", re.I)

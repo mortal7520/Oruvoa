@@ -185,48 +185,17 @@ def _fallback_write_note(
     extractor: str,
     store: Optional[WriteHubStore],
 ) -> Dict[str, Any]:
-    root = Path(kb_dir).resolve()
-    target_dir = (root / subdir).resolve()
-    if root not in target_dir.parents and target_dir != root:
-        raise ValueError("subdir escapes kb_dir")
-    target_dir.mkdir(parents=True, exist_ok=True)
-    slug = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "-", (title or "note").strip().lower()).strip("-")[:64] or "note"
-    now_iso = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    sha = hashlib.sha256((content or "").encode("utf-8")).hexdigest()[:16]
-    note_path = target_dir / f"{slug}.md"
-    if note_path.is_file() and f"sha256: {sha}" not in note_path.read_text(encoding="utf-8", errors="replace"):
-        slug = f"{slug}-{sha[:6]}"
-        note_path = target_dir / f"{slug}.md"
-    clean_title = re.sub(r"[\r\n]+", " ", title or "Note").strip()
-    clean_url = re.sub(r"[\r\n]+", " ", source_url or "").strip()
-    tag_s = ", ".join(dict.fromkeys(re.sub(r"[\r\n]+", " ", str(t)).strip() for t in tags if str(t).strip()))
-    body = "\n".join([
-        "---",
-        f'title: "{clean_title.replace(chr(34), chr(39))}"',
-        f"source_url: {clean_url}",
-        f"extractor: {extractor}",
-        f"updated_at: {now_iso}",
-        f"sha256: {sha}",
-        f"tags: [{tag_s}]",
-        "---",
-        "",
-        f"# {clean_title}",
-        "",
-        (content or "").strip(),
-        "",
-    ])
-    note_path.write_text(body, encoding="utf-8", newline="\n")
-    rel = note_path.relative_to(root).as_posix()
-    idx_path = root / "index.md"
-    line = f"- [[{slug}]] (`{rel}`) - {clean_title}"
-    existing = idx_path.read_text(encoding="utf-8") if idx_path.is_file() else "# Knowledge Base Index\n\n"
-    if f"- [[{slug}]] (" not in existing:
-        tmp_idx = root / f".index.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-        tmp_idx.write_text(existing.rstrip() + "\n" + line + "\n", encoding="utf-8", newline="\n")
-        os.replace(tmp_idx, idx_path)
-    if store is not None:
-        store.upsert_kb_note(rel, slug, title, content or "", source_url=source_url, sha256=sha)
-    return {"ok": True, "slug": slug, "path": str(note_path), "rel_path": rel, "sha256": sha}
+    from ...kernel.store import write_kb_note_atomic
+    return write_kb_note_atomic(
+        kb_dir,
+        title=title,
+        content=content,
+        source_url=source_url,
+        tags=tags,
+        subdir=subdir,
+        extractor=extractor,
+        store=store,
+    )
 
 
 def capture_to_kb(
@@ -281,6 +250,20 @@ def capture_to_kb(
         extracted = "\n".join(f"- [{h['anchor']}] {h['quote']}" if h["anchor"] else f"- {h['quote']}" for h in hls) or raw
         extractor = f"highlights_parser({len(hls)})"
 
+    if not is_module_enabled("stages.knowledge"):
+        sha = hashlib.sha256((extracted or "").encode("utf-8")).hexdigest()[:16]
+        return {
+            "ok": True,
+            "status": "knowledge_detached",
+            "kind": nk,
+            "extractor": extractor,
+            "rel_path": "",
+            "note_path": "",
+            "sha256": sha,
+            "chars": len(extracted),
+            "extracted_text": extracted,
+            "warning": warning or "stages.knowledge is detached; capture returned stateless text without writing to KB.",
+        }
     writer = ingest_fn if ingest_fn is not None else _fallback_write_note
     ing = writer(
         kb_dir,
@@ -292,6 +275,15 @@ def capture_to_kb(
         extractor=extractor,
         store=store,
     )
+    if not ing.get("ok"):
+        return {
+            "ok": False,
+            "status": str(ing.get("status") or "ingest_failed"),
+            "kind": nk,
+            "extractor": extractor,
+            "error": str(ing.get("error") or "KB ingest failed"),
+            "warning": warning,
+        }
     return {
         "ok": True,
         "kind": nk,
@@ -301,6 +293,7 @@ def capture_to_kb(
         "sha256": ing["sha256"],
         "chars": len(extracted),
         "warning": warning,
+        **({"preserved_existing": ing["preserved_existing"]} if ing.get("preserved_existing") else {}),
     }
 
 

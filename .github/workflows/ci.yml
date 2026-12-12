@@ -36,7 +36,41 @@ jobs:
           python -m writehub.cli sanitize . --strict --json
       - name: Run speed benchmark
         run: python -m writehub.cli bench --iterations 60 --json
-      - name: Verify isolated wheel packaging and bundled assets
+      - name: Verify real isolated wheel build, install & console entrypoint
+        shell: bash
         run: |
-          python setup.py build_py --build-lib build_wheel_check
-          python -c "import sys; sys.path.insert(0, 'build_wheel_check'); from writehub.kernel.manifest import verify_modules; assert verify_modules()['passed']"
+          python -m pip install --quiet setuptools wheel
+          python -m pip wheel --no-deps --no-build-isolation -w dist_wheel .
+          python -m venv /tmp/wh_wheel_venv
+          VENV_PY="/tmp/wh_wheel_venv/bin/python"
+          VENV_WH="/tmp/wh_wheel_venv/bin/wh"
+          if [ -f "/tmp/wh_wheel_venv/Scripts/python.exe" ]; then
+            VENV_PY="/tmp/wh_wheel_venv/Scripts/python.exe"
+            VENV_WH="/tmp/wh_wheel_venv/Scripts/wh.exe"
+          fi
+          "$VENV_PY" -m pip install --no-deps dist_wheel/*.whl
+          cd /tmp
+          "$VENV_WH" --version
+          "$VENV_WH" module verify --json
+          "$VENV_PY" -c "from writehub.kernel.manifest import asset_path, verify_modules; assert asset_path('packs', 'cn_rules.json').is_file(); assert asset_path('public', 'index.html').is_file(); assert verify_modules()['passed']"
+
+  oss-pinned-integration:
+    runs-on: ubuntu-latest
+    env:
+      WRITEHUB_DISABLE_OSS_BINS: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned Typst 0.15.1
+        run: |
+          curl -fsSL "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz" -o /tmp/typst.tar.xz
+          mkdir -p /tmp/typst-bin
+          tar -xJf /tmp/typst.tar.xz -C /tmp/typst-bin --strip-components=1
+          echo "/tmp/typst-bin" >> "$GITHUB_PATH"
+      - name: Run pinned Typst 0.15.1 live compile & math regression tests
+        run: |
+          typst --version
+          python -c "from pathlib import Path; import tempfile; from writehub.connectors.publish_oss import compile_typst; md = '# Math\n\n\$\\partial x\$ and \$A \\cap B\$ and \$\$E = mc^2\$\$\n\n| A | B |\n| --- | --- |\n|| 100 |\n### After\n'; td = Path(tempfile.mkdtemp()); pdf = compile_typst(md, fmt='pdf', out_path=td/'out.pdf'); assert pdf['ok'] and pdf['compiled'] and (td/'out.pdf').stat().st_size > 500, pdf; svg = compile_typst(md, fmt='svg', out_path=td/'p.svg'); assert svg['ok'] and svg['pages_count'] >= 1, svg; print('TYPST_0_15_1_OK', pdf['byte_length'], svg['pages_count'])"
+          python -m unittest tests.test_engines tests.test_v9_astra_regressions -v
