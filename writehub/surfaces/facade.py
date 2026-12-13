@@ -275,7 +275,19 @@ class WriteHubService:
             executed_checks.append("dynamic_rubric")
         strict_ev = bool(prof.get("strict_evidence"))
         if grounded_ev:
-            evidence_status = "checked" if "fact_verify" in executed_checks else "truth_detached"
+            if "fact_verify" not in executed_checks:
+                evidence_status = "truth_detached"
+            else:
+                total_claims = len(fact_rep.get("claims") or ())
+                abstained = int((fact_rep.get("counts") or {}).get("ABSTAINED") or 0)
+                if total_claims <= abstained:
+                    evidence_status = "no_claims_checked"
+                elif abstained > 0:
+                    evidence_status = "partially_checked"
+                elif fact_rep.get("passed") and fact_rep.get("needs_semantic_review"):
+                    evidence_status = "needs_semantic_review"
+                else:
+                    evidence_status = "checked"
         elif strict_ev:
             evidence_status = "strict_profile_missing_evidence"
         else:
