@@ -245,7 +245,49 @@ def _same_clause_wording(a: str, b: str) -> bool:
     return (a or "").strip() == (b or "").strip()
 
 
-def _split_clauses(text: str) -> List[Tuple[int, str, str, bool]]:
+_PrefacedCtx = Dict[Tuple[str, str], Tuple[str, str, str, Dict[str, Any], Set[Tuple[str, float]]]]
+
+
+def _zh_single_qty_item(text: str) -> Optional[Tuple[Dict[str, Any], str, str]]:
+    if len(text) < 4 or _APPOSITIVE_RATIO_RE.search(text):
+        return None
+    nums = _parse_nums(text)
+    if len(nums) != 1 or nums[0]["embedded_id"] or nums[0]["dim"] == "mult":
+        return None
+    m = _NUM_RE.search(text)
+    if m is None:
+        return None
+    ns, ne = m.span("num")
+    prefix = text[:ns].strip()
+    return (nums[0], prefix, text[ne:].strip()) if _tokens(prefix) else None
+
+
+def _split_zh_prefaced_clauses(sent: str, prefaced_ctx: Optional[_PrefacedCtx] = None) -> Optional[List[str]]:
+    if "，" not in sent or _NEG_RE.search(sent):
+        return None
+    parts = _zh_comma_parts(sent)
+    lead = parts[0] if parts else ""
+    if (
+        len(parts) < 3
+        or len(lead) >= 8
+        or not (lead.endswith(("后", "时", "前")) or lead.startswith("按"))
+        or _FACT_CUE_RE.search(lead)
+        or not (_tokens(lead) and any("\u4e00" <= c <= "\u9fff" for c in lead))
+    ):
+        return None
+    items = [_zh_single_qty_item(p) for p in parts[1:]]
+    if any(it is None for it in items) or len({it[0]["dim"] for it in items if it}) != 1:
+        return None
+    segs = [f"{lead}，{parts[1]}", *parts[2:]]
+    if prefaced_ctx is not None:
+        sent_vals = {(it[0]["unit"], it[0]["val"]) for it in items if it is not None}
+        for seg, it in zip(segs, items):
+            if it is not None:
+                prefaced_ctx[(sent, seg)] = (lead, it[1], it[2], it[0], sent_vals)
+    return segs
+
+
+def _split_clauses(text: str, prefaced_ctx: Optional[_PrefacedCtx] = None) -> List[Tuple[int, str, str, bool]]:
     """Split text into verifiable claims while keeping conditional caveat & appositive ratio clauses attached."""
     out: List[Tuple[int, str, str, bool]] = []
     for ln_no, raw_ln in enumerate((text or "").replace("\r\n", "\n").splitlines(), start=1):
@@ -259,6 +301,11 @@ def _split_clauses(text: str) -> List[Tuple[int, str, str, bool]]:
                 continue
             if _CAVEAT_RE.search(s):
                 out.append((ln_no, s, s, False))
+                continue
+            zh_prefaced = _split_zh_prefaced_clauses(s, prefaced_ctx)
+            if zh_prefaced is not None:
+                for idx, p in enumerate(zh_prefaced):
+                    out.append((ln_no, p, s, idx > 0))
                 continue
             parts = [p.strip() for p in re.split(r"，+|(?<!\d),(?!\d)", s) if len(p.strip()) >= 4]
             if len(parts) <= 1 or any(len(p) < 8 for p in parts):
@@ -365,6 +412,65 @@ def _has_only_num_unit_overlap(
     return c_real[0].get("after_tok") == shared_tok and any(en.get("after_tok") == shared_tok for en in e_real)
 
 
+def _zh_prefaced_head_matches(ev_head: str, lead: str, subj: str) -> bool:
+    if ev_head == subj:
+        return True
+    if not ev_head.endswith(subj):
+        return False
+    prefix = ev_head[: -len(subj)].strip()
+    if prefix.endswith("，"):
+        prefix = prefix[:-1].strip()
+    return len(prefix) >= 2 and lead.startswith(prefix)
+
+
+def _zh_prefaced_item_issue(seg: str, sent: str, prefaced_ctx: _PrefacedCtx, best: Mapping[str, Any]) -> Optional[str]:
+    item_ctx = prefaced_ctx.get((sent, seg))
+    if item_ctx is None:
+        return None
+    ev_text = best["text"]
+    if _same_clause_wording(seg, ev_text) or _same_clause_wording(sent, best["sentence"]):
+        return None
+    ev_nums = best["nums"]
+    if len(ev_nums) != 1 or ev_nums[0]["embedded_id"]:
+        return "subject"
+    ev_m = _NUM_RE.search(ev_text)
+    if ev_m is None:
+        return "subject"
+    lead, prefix, suffix, cn, sent_vals = item_ctx
+    ns, ne = ev_m.span("num")
+    if not (_zh_prefaced_head_matches(ev_text[:ns].strip(), lead, prefix) and ev_text[ne:].strip() == suffix):
+        return "subject"
+    en = ev_nums[0]
+    if en["dim"] == cn["dim"] and en["unit"] == cn["unit"] and en["val"] != cn["val"] and (en["unit"], en["val"]) in sent_vals:
+        return "swap"
+    return None
+
+
+_ZH_LEAD_NEG_MARKERS: Tuple[str, ...] = ("不", "未", "没", "没有", "并非")
+
+
+def _zh_prefaced_lead_negated(
+    seg: str,
+    sent: str,
+    is_cont: bool,
+    prefaced_ctx: _PrefacedCtx,
+    best: Mapping[str, Any],
+    ev_cards: Sequence[Mapping[str, Any]],
+) -> Optional[Mapping[str, Any]]:
+    item_ctx = None if is_cont else prefaced_ctx.get((sent, seg))
+    if item_ctx is None or _same_clause_wording(seg, best["text"]) or _same_clause_wording(sent, best["sentence"]):
+        return None
+    lead = item_ctx[0][:-1] if len(item_ctx[0]) > 2 and item_ctx[0].endswith(("后", "时", "前")) else item_ctx[0]
+    neg_variants = tuple(f"{lead[:i]}{neg}{lead[i:]}" for i in range(len(lead)) for neg in _ZH_LEAD_NEG_MARKERS)
+    for card in ev_cards:
+        if card is best:
+            continue
+        raw = card["text"]
+        if any(v in raw for v in neg_variants):
+            return card
+    return None
+
+
 def verify_claims(
     draft_text: str,
     evidence_text: str = "",
@@ -420,7 +526,8 @@ def verify_claims(
     claims: List[Dict[str, Any]] = []
     caveat_warnings: List[Dict[str, Any]] = []
 
-    for ln_no, seg, sent, is_cont in _split_clauses(draft_text):
+    prefaced_ctx: _PrefacedCtx = {}
+    for ln_no, seg, sent, is_cont in _split_clauses(draft_text, prefaced_ctx):
         c_toks = _tokens(seg)
         c_nums = _parse_nums(seg)
         c_comps = [(m.group(1).lower(), m.group(2).lower()) for rx in (_COMP_EN_RE, _COMP_ZH_RE) for m in rx.finditer(seg)]
@@ -465,9 +572,14 @@ def verify_claims(
                     num_checks = [_nums_match(cn, topic_nums or best["nums"], scoped_ratio_pool) for cn in c_nums]
                 else:
                     num_checks = [_nums_match(cn, best["nums"], scoped_ratio_pool) for cn in c_nums] if c_nums else []
+                zh_prefaced_issue = _zh_prefaced_item_issue(seg, sent, prefaced_ctx, best)
                 if swapped:
                     verdict, reason = "CONTRADICTED", f"Entity comparative reversed vs {best['card_id']}."
-                elif any(x is False for x in num_checks):
+                elif any(x is False for x in num_checks) or (
+                    num_checks
+                    and all(x is True for x in num_checks)
+                    and zh_prefaced_issue == "swap"
+                ):
                     verdict, reason = "CONTRADICTED", f"Numeric/unit conflict against {best['card_id']} (L{best['line']})."
                 elif _is_requirement_vs_missing_resource(seg, best["text"]):
                     verdict, reason = "UNVERIFIED", f"Requirement vs missing-resource statement cannot be resolved deterministically against {best['card_id']} (L{best['line']})."
@@ -483,6 +595,10 @@ def verify_claims(
                     verdict, reason = "UNVERIFIED", f"Identifier-only match cannot support additional terms absent from {best['card_id']} (L{best['line']})."
                 elif _has_only_num_unit_overlap(seg, c_toks, c_nums, best):
                     verdict, reason = "UNVERIFIED", f"Quantity-unit-only match cannot support additional terms absent from {best['card_id']} (L{best['line']})."
+                elif zh_prefaced_issue == "subject":
+                    verdict, reason = "UNVERIFIED", f"Split prefaced item subject is absent from {best['card_id']} (L{best['line']})."
+                elif (neg_lead_card := _zh_prefaced_lead_negated(seg, sent, is_cont, prefaced_ctx, best, ev_cards)) is not None:
+                    verdict, reason = "UNVERIFIED", f"Split prefaced lead may be negated by {neg_lead_card['card_id']} (L{neg_lead_card['line']})."
                 else:
                     verdict = "SUPPORTED"
                     if best["caveat"] and not _CAVEAT_RE.search(seg):

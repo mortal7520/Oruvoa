@@ -333,6 +333,182 @@ class TestCraftCnAndFact(unittest.TestCase):
         self.assertTrue(ok_extract["passed"])
         self.assertEqual(ok_extract["counts"]["SUPPORTED"], 1)
 
+    def test_zh_leading_modifier_before_independent_numeric_clauses(self) -> None:
+        ev = "逐帧检查完整副本读到 316 帧。故意截短的副本读到 180 帧。"
+        draft = "逐帧检查后，完整副本读到 316 帧，故意截短的副本读到 180 帧。"
+        ok = verify_claims(draft, ev)
+        self.assertTrue(ok["passed"])
+        self.assertEqual(ok["counts"]["SUPPORTED"], 2)
+        self.assertEqual(ok["counts"]["CONTRADICTED"], 0)
+        self.assertEqual([c["evidence_card_id"] for c in ok["claims"]], ["E01", "E02"])
+        self.assertEqual(ok["claims"][0]["claim"], "逐帧检查后，完整副本读到 316 帧")
+        self.assertEqual(ok["claims"][1]["claim"], "故意截短的副本读到 180 帧")
+
+        swapped = verify_claims("逐帧检查后，完整副本读到 180 帧，故意截短的副本读到 316 帧。", ev)
+        self.assertFalse(swapped["passed"])
+        self.assertEqual(swapped["counts"]["CONTRADICTED"], 2)
+        self.assertEqual([c["evidence_card_id"] for c in swapped["claims"]], ["E01", "E02"])
+
+        missing_second = verify_claims(draft, "逐帧检查完整副本读到 316 帧。")
+        self.assertFalse(missing_second["passed"])
+        self.assertEqual(missing_second["counts"]["SUPPORTED"], 1)
+        self.assertEqual(missing_second["counts"]["CONTRADICTED"], 1)
+
+        missing_all = verify_claims(draft, "")
+        self.assertFalse(missing_all["passed"])
+        self.assertEqual(missing_all["counts"]["UNVERIFIED"], 2)
+
+        compact = verify_claims("实测后，完整版316帧，截短版180帧。", "完整版316帧。截短版180帧。")
+        self.assertTrue(compact["passed"])
+        self.assertEqual(compact["counts"]["SUPPORTED"], 2)
+        self.assertEqual([c["evidence_card_id"] for c in compact["claims"]], ["E01", "E02"])
+
+    def test_zh_enum_close_swapped_vs_correct_quantities(self) -> None:
+        ev = "第一列车实到 241 人。第二列车实到 243 人。"
+        swapped = verify_claims("售检票结束后，第一列车实到 243 人，第二列车实到 241 人。", ev)
+        self.assertFalse(swapped["passed"])
+        self.assertEqual(swapped["counts"]["CONTRADICTED"], 2)
+        self.assertEqual([c["evidence_card_id"] for c in swapped["claims"]], ["E01", "E02"])
+
+        ok = verify_claims("售检票结束后，第一列车实到 241 人，第二列车实到 243 人。", ev)
+        self.assertTrue(ok["passed"])
+        self.assertEqual(ok["counts"]["SUPPORTED"], 2)
+        self.assertEqual(ok["counts"]["CONTRADICTED"], 0)
+        self.assertEqual([c["evidence_card_id"] for c in ok["claims"]], ["E01", "E02"])
+
+        unrelated_third = verify_claims(
+            "售检票结束后，第一列车实到 242 人，第二列车实到 243 人。",
+            f"{ev}第三列车实到 242 人。",
+        )
+        self.assertTrue(unrelated_third["passed"])
+        self.assertEqual(unrelated_third["counts"]["SUPPORTED"], 2)
+        self.assertEqual([c["evidence_card_id"] for c in unrelated_third["claims"]], ["E01", "E02"])
+
+    def test_zh_prefaced_factual_prefix_and_missing_same_value_item(self) -> None:
+        ev = "检测未通过。完整副本读到 316 帧。故意截短的副本读到 180 帧。"
+        bad_pass = verify_claims("检测通过，完整副本读到 316 帧，故意截短的副本读到 180 帧。", ev)
+        self.assertFalse(bad_pass["passed"])
+        self.assertEqual(bad_pass["counts"]["CONTRADICTED"], 1)
+        self.assertEqual(bad_pass["counts"]["SUPPORTED"], 0)
+
+        bad_goal = verify_claims(
+            "当日达成目标，完整副本读到 316 帧，故意截短的副本读到 180 帧。",
+            "当日未达成目标。完整副本读到 316 帧。故意截短的副本读到 180 帧。",
+        )
+        self.assertFalse(bad_goal["passed"])
+        self.assertEqual(bad_goal["counts"]["CONTRADICTED"], 1)
+        self.assertEqual(bad_goal["counts"]["SUPPORTED"], 0)
+
+        bus_draft = "按车次统计，早班车共载客 41 人，晚班车共载客 41 人。"
+        only_early = verify_claims(bus_draft, "早班车共载客 41 人。")
+        self.assertFalse(only_early["passed"])
+        self.assertEqual(only_early["counts"]["SUPPORTED"], 1)
+        self.assertEqual(only_early["counts"]["UNVERIFIED"], 1)
+        self.assertEqual(only_early["counts"]["CONTRADICTED"], 0)
+
+        both_buses = verify_claims(bus_draft, "早班车共载客 41 人。晚班车共载客 41 人。")
+        self.assertTrue(both_buses["passed"])
+        self.assertEqual(both_buses["counts"]["SUPPORTED"], 2)
+        self.assertEqual(both_buses["counts"]["UNVERIFIED"], 0)
+        self.assertEqual([c["evidence_card_id"] for c in both_buses["claims"]], ["E01", "E02"])
+
+    def test_zh_prefaced_numbered_subject_exact_boundary(self) -> None:
+        ev_eleven = "二号列车实到 316 人。十一号列车实到 180 人。"
+        for draft in (
+            "按车次统计，二号列车实到 316 人，一号列车实到 180 人。",
+            "按车次统计，一号列车实到 180 人，二号列车实到 316 人。",
+        ):
+            with self.subTest(kind="false_substring", draft=draft):
+                rep = verify_claims(draft, ev_eleven)
+                self.assertFalse(rep["passed"])
+                self.assertEqual(rep["counts"]["SUPPORTED"], 1)
+                self.assertEqual(rep["counts"]["UNVERIFIED"], 1)
+                self.assertEqual(rep["counts"]["CONTRADICTED"], 0)
+
+        ok_one = verify_claims(
+            "按车次统计，二号列车实到 316 人，一号列车实到 180 人。",
+            "二号列车实到 316 人。一号列车实到 180 人。",
+        )
+        self.assertTrue(ok_one["passed"])
+        self.assertEqual(ok_one["counts"]["SUPPORTED"], 2)
+        self.assertEqual(ok_one["counts"]["UNVERIFIED"], 0)
+        self.assertEqual([c["evidence_card_id"] for c in ok_one["claims"]], ["E01", "E02"])
+
+        ok_eleven = verify_claims(
+            "按车次统计，二号列车实到 316 人，十一号列车实到 180 人。",
+            ev_eleven,
+        )
+        self.assertTrue(ok_eleven["passed"])
+        self.assertEqual(ok_eleven["counts"]["SUPPORTED"], 2)
+        self.assertEqual(ok_eleven["counts"]["UNVERIFIED"], 0)
+        self.assertEqual([c["evidence_card_id"] for c in ok_eleven["claims"]], ["E01", "E02"])
+
+    def test_zh_prefaced_structural_lead_and_suffix_wording(self) -> None:
+        bad_result = verify_claims(
+            "检测合格，完整副本读到 316 帧，故意截短的副本读到 180 帧。",
+            "检测不合格。完整副本读到 316 帧。故意截短的副本读到 180 帧。",
+        )
+        self.assertFalse(bad_result["passed"])
+        self.assertEqual(bad_result["counts"]["CONTRADICTED"], 1)
+        self.assertEqual(bad_result["counts"]["SUPPORTED"], 0)
+
+        train_draft = "按车次统计，共有 316 人乘坐一号列车，共有 180 人乘坐二号列车。"
+        bad_after = verify_claims(train_draft, "共有 316 人乘坐十一号列车。共有 180 人乘坐二号列车。")
+        self.assertFalse(bad_after["passed"])
+        self.assertEqual(bad_after["counts"]["SUPPORTED"], 1)
+        self.assertEqual(bad_after["counts"]["UNVERIFIED"], 1)
+        self.assertEqual(bad_after["counts"]["CONTRADICTED"], 0)
+
+        ok_after = verify_claims(train_draft, "共有 316 人乘坐一号列车。共有 180 人乘坐二号列车。")
+        self.assertTrue(ok_after["passed"])
+        self.assertEqual(ok_after["counts"]["SUPPORTED"], 2)
+        self.assertEqual(ok_after["counts"]["UNVERIFIED"], 0)
+        self.assertEqual([c["evidence_card_id"] for c in ok_after["claims"]], ["E01", "E02"])
+
+        bad_unit = verify_claims(
+            "清点后，甲仓入库 316 箱，乙仓入库 180 箱。",
+            "甲仓入库 316 包。乙仓入库 180 包。",
+        )
+        self.assertFalse(bad_unit["passed"])
+        self.assertEqual(bad_unit["counts"]["UNVERIFIED"], 2)
+        self.assertEqual(bad_unit["counts"]["SUPPORTED"], 0)
+        self.assertEqual(bad_unit["counts"]["CONTRADICTED"], 0)
+
+    def test_zh_prefaced_negated_lead_presupposition(self) -> None:
+        for draft, ev in (
+            (
+                "检测合格后，完整副本读到 316 帧，故意截短的副本读到 180 帧。",
+                "检测不合格。完整副本读到 316 帧。故意截短的副本读到 180 帧。",
+            ),
+            (
+                "按期达标，完整副本读到 316 帧，故意截短的副本读到 180 帧。",
+                "未按期达标。完整副本读到 316 帧。故意截短的副本读到 180 帧。",
+            ),
+            (
+                "按期达标，完整副本读到 316 帧，故意截短的副本读到 180 帧。",
+                "按期没达标。完整副本读到 316 帧。故意截短的副本读到 180 帧。",
+            ),
+            (
+                "按期能达标，完整副本读到 316 帧，故意截短的副本读到 180 帧。",
+                "按期不能达标。完整副本读到 316 帧。故意截短的副本读到 180 帧。",
+            ),
+        ):
+            with self.subTest(draft=draft):
+                rep = verify_claims(draft, ev)
+                self.assertFalse(rep["passed"])
+                self.assertEqual(rep["counts"]["UNVERIFIED"], 1)
+                self.assertEqual(rep["counts"]["SUPPORTED"], 1)
+                self.assertEqual(rep["counts"]["CONTRADICTED"], 0)
+
+        ok_unrelated = verify_claims(
+            "检测合格后，完整副本读到 316 帧，故意截短的副本读到 180 帧。",
+            "检测合格后未发现异常。完整副本读到 316 帧。故意截短的副本读到 180 帧。",
+        )
+        self.assertTrue(ok_unrelated["passed"])
+        self.assertEqual(ok_unrelated["counts"]["SUPPORTED"], 2)
+        self.assertEqual(ok_unrelated["counts"]["UNVERIFIED"], 0)
+        self.assertEqual(ok_unrelated["counts"]["CONTRADICTED"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
