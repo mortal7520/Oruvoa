@@ -91,6 +91,18 @@ python -m writehub.cli publish pdf --file draft.md --out draft.pdf
 python -m writehub.cli serve --host 127.0.0.1 --port 5292
 ```
 
+### Windows Multiline Input
+
+On Windows, pass multiline drafts via UTF-8 `--file`, and pass multiline `--evidence` and `--prompt` inputs as existing short local UTF-8 file paths. This works with `wh.cmd` without switching launchers, as well as with `python -m writehub.cli` or wheel-installed `wh.exe` / `write-hub.exe`.
+
+Avoid passing multiline content inline in `--text`, `--evidence`, or `--prompt` through batch wrappers such as `wh.cmd`, even from a subprocess argument list. Inline newlines in any of those batch arguments can silently drop lines after the first and discard later options, even `--file`, finishing with zero claims and exit code `0`. If you must pass multiline arguments inline, call `python -m writehub.cli` or wheel-installed `wh.exe` / `write-hub.exe` directly.
+
+```powershell
+python -m writehub.cli audit --file "draft.md" --evidence "notes.md" --domain business_memo --locale en-US --json
+```
+
+You can also supply a draft via redirected UTF-8 `stdin` when you omit both `--file` and `--text`. Configure explicit UTF-8 I/O on both sides instead of relying on the default Windows shell encoding.
+
 ## v9.1.0 Workflows (US English)
 
 Supported canonical profile domains: `technical_doc`, `academic`, `editorial_wechat`, `launch_marketing`, `ecommerce_ad`, `medical_clinical`, `gov_official`, `legal_patent`, `business_memo`, `fiction_novel`, `screenplay_av`, and `everyday_bilingual` (aliases such as `tech_security_report`, `newsletter`, `landing_page`, `ecommerce_listing`, and `novel_male` also resolve via `writehub/kernel/profiles.py`). Explicit locales are `en-US` and `zh-CN` (auto-detected from text and domain when `--locale` is omitted).

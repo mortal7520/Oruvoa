@@ -91,6 +91,18 @@ python -m writehub.cli publish pdf --file draft.md --out draft.pdf
 python -m writehub.cli serve --host 127.0.0.1 --port 5292
 ```
 
+### Windows 多行输入
+
+在 Windows 上，多行草稿请通过 UTF-8 文件传入 `--file`，多行 `--evidence` 与 `--prompt` 请传入已存在的短本地 UTF-8 文件路径。这种用法可直接配合 `wh.cmd` 使用，无需更换启动器，也同样适用于 `python -m writehub.cli` 以及 wheel 安装生成的原生 `wh.exe` / `write-hub.exe`。
+
+不要通过 `wh.cmd` 这类批处理包装脚本内联传入多行 `--text`、`--evidence` 或 `--prompt`，即使使用子进程参数列表也是如此。这些批处理参数中只要有任何一个包含内联换行，就可能静默丢弃第一行之后的内容并吞掉后续参数，甚至连 `--file` 也会被丢弃，最终返回零条主张且退出码仍为 `0`。若确实需要内联传入多行参数，请直接调用 `python -m writehub.cli` 或 wheel 安装生成的 `wh.exe` / `write-hub.exe`。
+
+```powershell
+python -m writehub.cli audit --file "draft.md" --evidence "notes.md" --domain business_memo --locale zh-CN --json
+```
+
+省略 `--file` 与 `--text` 时，也可以通过重定向 UTF-8 标准输入（`stdin`）传入正文。请确保输入端与 Python 双方均显式使用 UTF-8，不要依赖 Windows 默认 Shell 编码。
+
 ## v9.1.0 核心用法（中文）
 
 支持的标准领域配置（`--domain`）包括：`technical_doc`、`academic`、`editorial_wechat`、`launch_marketing`、`ecommerce_ad`、`medical_clinical`、`gov_official`、`legal_patent`、`business_memo`、`fiction_novel`、`screenplay_av` 与 `everyday_bilingual`（同时兼容 `tech_security_report`、`wechat_article`、`ecommerce_listing`、`novel_male`、`newsletter` 等别名，均由现有 `writehub/kernel/profiles.py` 统一解析）。语言参数 `--locale` 支持 `zh-CN` 与 `en-US`（省略时按输入文本与领域自动判定）。
