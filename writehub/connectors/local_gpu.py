@@ -107,6 +107,7 @@ def call_local_llm(
     max_tokens: int = 1024,
     temperature: float = 0.2,
     timeout_sec: float = 30.0,
+    preserve_whitespace: bool = False,
 ) -> Dict[str, Any]:
     """Call loopback-only OpenAI-compatible local llama-server (/v1/chat/completions)."""
     if not is_module_enabled("connectors.local_gpu") or get_slot_provider("local_llm_gpu") == "disabled":
@@ -127,8 +128,10 @@ def call_local_llm(
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt or ""}],
         }, timeout_sec)
         choices = data.get("choices") or []
-        content = str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
-        return {"ok": bool(content), "status": "ok" if content else "empty", "mode": "local_llm", "model": str(data.get("model") or model), "content": content}
+        raw_content = str(((choices[0].get("message") or {}).get("content") or "") if choices else "")
+        trimmed = raw_content.strip()
+        content = (raw_content if preserve_whitespace else trimmed) if trimmed else ""
+        return {"ok": bool(trimmed), "status": "ok" if trimmed else "empty", "mode": "local_llm", "model": str(data.get("model") or model), "content": content}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         return {"ok": False, "status": "error", "mode": "deterministic", "error": str(exc)}
 

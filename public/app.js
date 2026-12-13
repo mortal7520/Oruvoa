@@ -1,9 +1,20 @@
-/* WriteHub v9.0 Studio: 4-Stage Workflow, Offline Mode, Per-Scene Snapshots, Provenance Brief & Live Sandboxed Preview. */
+/* WriteHub v9.1 Studio: 4-Stage Workflow, Offline Mode, Per-Scene Snapshots, Provenance Brief & Live Sandboxed Preview. */
 (function () {
   "use strict";
   var STORAGE_KEY = "writehub_v9_scenes";
   var SNAP_KEY = "writehub_v9_snapshots";
-  var state = { live: false, scenes: [], snapshots: {}, activeId: "", humanChars: 0, pastedChars: 0, pendingDiff: null };
+  var DEFAULT_PROFILE = "everyday_bilingual";
+  var SCENE_BRIEF_FIELDS = [
+    { key: "profile", id: "profileSelect", fallback: DEFAULT_PROFILE },
+    { key: "locale", id: "localeSelect", fallback: "" },
+    { key: "audience", id: "audienceInput", fallback: "" },
+    { key: "platform", id: "platformInput", fallback: "" },
+    { key: "feedback_doc_id", id: "feedbackDocIdInput", fallback: "" },
+    { key: "prompt", id: "promptInput", fallback: "" },
+    { key: "evidence", id: "evidenceInput", fallback: "" },
+    { key: "bib", id: "bibInput", fallback: "" }
+  ];
+  var state = { live: false, scenes: [], snapshots: {}, sceneBriefs: {}, activeId: "", humanChars: 0, pastedChars: 0, pendingDiff: null, docRev: 0, sceneRev: 0, briefRev: 0, resultsReqGen: 0, sideReqGen: {} };
 
   var $ = function (id) { return document.getElementById(id); };
   var editor = $("editor");
@@ -38,7 +49,7 @@
     } catch (_e) {
       if (resultsHost && window.WHPanels && !state.quotaWarned) {
         state.quotaWarned = true;
-        resultsHost.insertBefore(window.WHPanels.makeCard("warn", "Local Storage Quota Full", "Browser localStorage quota reached; export Markdown (.md) or trim old snapshots to avoid losing edits."), resultsHost.firstChild);
+        resultsHost.insertBefore(window.WHPanels.makeCard("warn", "Local Storage Quota Full", "Browser localStorage quota reached. Export Markdown (.md) or trim old snapshots to avoid losing edits."), resultsHost.firstChild);
       }
     }
   }
@@ -54,6 +65,135 @@
     editor.scrollTop = Math.max(0, (ln - 3) * 29.6);
   }
 
+  function emptyBrief() {
+    var out = {};
+    SCENE_BRIEF_FIELDS.forEach(function (f) { out[f.key] = f.fallback; });
+    return out;
+  }
+
+  function readBriefInputs() {
+    var out = {};
+    SCENE_BRIEF_FIELDS.forEach(function (f) {
+      var el = $(f.id);
+      out[f.key] = el ? el.value : f.fallback;
+    });
+    return out;
+  }
+
+  function writeBriefInputs(brief) {
+    var b = brief || emptyBrief();
+    SCENE_BRIEF_FIELDS.forEach(function (f) {
+      var el = $(f.id);
+      if (!el) return;
+      var val = (b[f.key] !== undefined && b[f.key] !== null) ? b[f.key] : f.fallback;
+      el.value = val;
+      if (el.tagName === "SELECT" && (el.selectedIndex < 0 || el.value !== val)) el.value = f.fallback;
+    });
+  }
+
+  function applySharedBrief(payload, brief) {
+    var loc = (brief.locale || "").trim();
+    var aud = (brief.audience || "").trim();
+    var plat = (brief.platform || "").trim();
+    if (loc) payload.locale = loc;
+    if (aud) payload.audience = aud;
+    if (plat) payload.platform = plat;
+    return payload;
+  }
+
+  function briefSignature() {
+    var parts = [];
+    SCENE_BRIEF_FIELDS.forEach(function (f) {
+      var el = $(f.id);
+      parts.push(f.key + "=" + (el ? el.value : f.fallback));
+    });
+    return parts.join("\u001f");
+  }
+
+  function captureFreshness() {
+    return {
+      sceneId: state.activeId,
+      sceneRev: state.sceneRev || 0,
+      docRev: state.docRev || 0,
+      briefRev: state.briefRev || 0,
+      title: titleInput ? titleInput.value : "",
+      text: editor ? editor.value : "",
+      briefSig: briefSignature()
+    };
+  }
+
+  function isFresh(token) {
+    if (!token) return true;
+    if (token.sceneId !== state.activeId) return false;
+    if (token.sceneRev !== (state.sceneRev || 0)) return false;
+    if (token.docRev !== (state.docRev || 0)) return false;
+    if (token.briefRev !== (state.briefRev || 0)) return false;
+    if (titleInput && token.title !== titleInput.value) return false;
+    if (editor && token.text !== editor.value) return false;
+    if (token.briefSig !== briefSignature()) return false;
+    return true;
+  }
+
+  function nextRequestGen(channel) {
+    if (channel === "results") {
+      state.resultsReqGen = (state.resultsReqGen || 0) + 1;
+      return state.resultsReqGen;
+    }
+    state.sideReqGen[channel] = (state.sideReqGen[channel] || 0) + 1;
+    return state.sideReqGen[channel];
+  }
+
+  function isRequestCurrent(fresh, channel, reqGen) {
+    if (!isFresh(fresh)) return false;
+    if (channel === "results") return reqGen === (state.resultsReqGen || 0);
+    if (channel === "background") return true;
+    return reqGen === (state.sideReqGen[channel] || 0);
+  }
+
+  function isCurrentScene(expectedScene, expectedSceneRev) {
+    if (expectedScene && expectedScene !== state.activeId) return false;
+    if (expectedSceneRev !== undefined && expectedSceneRev !== (state.sceneRev || 0)) return false;
+    return true;
+  }
+
+  function invalidateDoc() {
+    state.docRev = (state.docRev || 0) + 1;
+    clearPreview();
+    closeDiff();
+  }
+
+  function bindBriefInvalidation() {
+    var bump = function () { state.briefRev = (state.briefRev || 0) + 1; };
+    SCENE_BRIEF_FIELDS.forEach(function (f) {
+      var el = $(f.id);
+      if (!el) return;
+      el.addEventListener("input", bump);
+      el.addEventListener("change", bump);
+    });
+  }
+
+  function clearPreview() {
+    if (!previewHost) return;
+    window.WHPanels.clear(previewHost);
+    previewHost.classList.add("hidden");
+  }
+
+  function switchScene(nextId) {
+    if (!nextId || nextId === state.activeId) return;
+    saveScenes();
+    if (state.activeId) state.sceneBriefs[state.activeId] = readBriefInputs();
+    closeDiff();
+    clearPreview();
+    nextRequestGen("results");
+    window.WHPanels.clear(resultsHost);
+    state.activeId = nextId;
+    state.docRev = (state.docRev || 0) + 1;
+    state.sceneRev = (state.sceneRev || 0) + 1;
+    state.briefRev = (state.briefRev || 0) + 1;
+    writeBriefInputs(state.sceneBriefs[nextId] || emptyBrief());
+    syncEditor();
+  }
+
   function renderScenes() {
     var ul = $("sceneList");
     window.WHPanels.clear(ul);
@@ -67,7 +207,7 @@
       cnt.textContent = String((s.text || "").length);
       li.appendChild(sp);
       li.appendChild(cnt);
-      li.addEventListener("click", function () { saveScenes(); closeDiff(); state.activeId = s.id; state.docRev = (state.docRev || 0) + 1; syncEditor(); });
+      li.addEventListener("click", function () { switchScene(s.id); });
       ul.appendChild(li);
     });
   }
@@ -106,40 +246,64 @@
     $("authorshipMeter").textContent = "Human " + (state.humanChars + state.pastedChars === 0 ? 100 : pct) + "%";
   }
 
-  function offlineFallbackCard(act) {
-    window.WHPanels.clear(resultsHost);
+  function offlineFallbackCard(act, host) {
+    var targetHost = host || resultsHost;
+    if (!targetHost) return;
+    window.WHPanels.clear(targetHost);
     var txt = editor.value || "";
     var lines = txt ? txt.split("\n").length : 0;
     var msg = "Offline mode active (local :5292 not running).\n" +
       "Document stats: " + txt.length + " chars, " + lines + " lines.\n" +
       "Available offline: Scenes, Snapshots, Export .md, Selection Diff.\n" +
       "Run `wh serve` locally for 25 OSS engines + live audit (" + act + ").";
-    resultsHost.appendChild(window.WHPanels.makeCard("warn", "Offline Local Mode", msg));
+    targetHost.appendChild(window.WHPanels.makeCard("warn", "Offline Local Mode", msg));
   }
 
-  async function api(path, payload, actLabel) {
+  async function api(path, payload, actLabel, opts) {
+    var options = (opts && typeof opts === "object") ? opts : {};
+    var channel = options.channel || "results";
+    var errorHost = options.host !== undefined ? options.host : (channel === "results" ? resultsHost : null);
+    var fresh = captureFreshness();
+    var reqGen = channel === "background" ? 0 : nextRequestGen(channel);
+
+    function canRender() {
+      return isRequestCurrent(fresh, channel, reqGen);
+    }
+
+    function canWriteHost() {
+      if (!errorHost) return false;
+      if (errorHost === cipherDrawer && cipherDrawer.classList.contains("hidden")) return false;
+      return true;
+    }
+
+    function renderApiError(tone, title, msg) {
+      if (!canRender() || !canWriteHost()) return;
+      window.WHPanels.clear(errorHost);
+      errorHost.appendChild(window.WHPanels.makeCard(tone, title, msg));
+    }
+
     if (!state.live) {
-      offlineFallbackCard(actLabel || path);
+      if (canRender() && canWriteHost()) offlineFallbackCard(actLabel || path, errorHost);
       return null;
     }
     var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     var timeoutMs = (path === "/api/publish" || path === "/api/audit") ? 45000 : 25000;
     var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs) : null;
     try {
-      var opts = payload ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) } : { method: "GET" };
-      if (ctrl) opts.signal = ctrl.signal;
-      var resp = await fetch(path, opts);
+      var fetchOpts = payload ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) } : { method: "GET" };
+      if (ctrl) fetchOpts.signal = ctrl.signal;
+      var resp = await fetch(path, fetchOpts);
+      if (!canRender()) return null;
       var data = await resp.json();
+      if (!canRender()) return null;
       if (!resp.ok || (data && (data.error || (data.ok === false && path !== "/api/doctor" && path !== "/api/collab")))) {
-        window.WHPanels.clear(resultsHost);
         var hdr = "Error" + (resp.ok ? "" : " (" + resp.status + ")");
-        resultsHost.appendChild(window.WHPanels.makeCard("err", hdr, (data && (data.error || data.status)) || resp.statusText));
+        renderApiError("err", hdr, (data && (data.error || data.status)) || resp.statusText);
         return null;
       }
       return data;
     } catch (err) {
-      window.WHPanels.clear(resultsHost);
-      resultsHost.appendChild(window.WHPanels.makeCard("err", "Request Failed", err && err.name === "AbortError" ? ("Request timed out after " + Math.round(timeoutMs / 1000) + "s.") : String(err && err.message ? err.message : err)));
+      renderApiError("err", "Request Failed", err && err.name === "AbortError" ? ("Request timed out after " + Math.round(timeoutMs / 1000) + "s.") : String(err && err.message ? err.message : err));
       return null;
     } finally {
       if (timer) clearTimeout(timer);
@@ -154,14 +318,14 @@
         var j = await r.json();
         if (j && j.ok && j.service === "writehub") {
           state.live = true;
-          badge.textContent = "Local :5292 Live (v" + (j.version || "9.0.0") + ")";
+          badge.textContent = "Local :5292 Live (v" + (j.version || "9.1.0") + ")";
           badge.className = "badge live";
           var pr = await fetch("/api/profiles", { cache: "no-store" });
           if (pr.ok) {
             var pd = await pr.json();
             var sel = $("profileSelect");
             if (pd && Array.isArray(pd.profiles) && pd.profiles.length) {
-              var prevVal = sel.value || "everyday_bilingual";
+              var prevVal = sel.value || DEFAULT_PROFILE;
               window.WHPanels.clear(sel);
               pd.profiles.forEach(function (item) {
                 var o = document.createElement("option");
@@ -169,7 +333,7 @@
                 o.textContent = item.label;
                 sel.appendChild(o);
               });
-              sel.value = pd.profiles.some(function (p) { return p.id === prevVal; }) ? prevVal : "everyday_bilingual";
+              sel.value = pd.profiles.some(function (p) { return p.id === prevVal; }) ? prevVal : DEFAULT_PROFILE;
             }
           }
           return;
@@ -190,17 +354,23 @@
     return m === "draft" ? "subtle" : (m === "polish" ? "full" : "balanced");
   }
 
-  function showDiff(start, end, before, after, drift, allowLearn, snapshot, sceneId, docRev) {
-    var targetScene = sceneId !== undefined ? sceneId : state.activeId;
-    var targetRev = docRev !== undefined ? docRev : (state.docRev || 0);
-    if (targetScene !== state.activeId || targetRev !== (state.docRev || 0)) {
-      window.WHPanels.clear(resultsHost);
-      resultsHost.appendChild(window.WHPanels.makeCard("warn", "Diff Expired", "Active scene or document changed before diff arrived. Re-run action."));
-      return;
-    }
+  function isPendingDiffFresh(diff) {
+    if (!diff) return false;
+    if (diff.sceneId !== state.activeId) return false;
+    if (diff.sceneRev !== (state.sceneRev || 0)) return false;
+    if (diff.docRev !== (state.docRev || 0)) return false;
+    if (editor.value !== diff.snapshot) return false;
+    if (titleInput && titleInput.value !== diff.title) return false;
+    return true;
+  }
+
+  function showDiff(start, end, before, after, drift, allowLearn, snapshot) {
+    if (snapshot !== undefined && editor.value !== snapshot) return false;
     state.pendingDiff = {
-      sceneId: targetScene,
-      docRev: targetRev,
+      sceneId: state.activeId,
+      sceneRev: state.sceneRev || 0,
+      docRev: state.docRev || 0,
+      title: titleInput ? titleInput.value : "",
       start: start,
       end: end,
       before: before,
@@ -216,9 +386,14 @@
     }
     $("driftTelemetry").textContent = tel;
     diffDrawer.classList.remove("hidden");
+    return true;
   }
 
-  function closeDiff() { state.pendingDiff = null; diffDrawer.classList.add("hidden"); }
+  function closeDiff(expectedDiff) {
+    if (expectedDiff !== undefined && state.pendingDiff !== expectedDiff) return;
+    state.pendingDiff = null;
+    diffDrawer.classList.add("hidden");
+  }
 
   function downloadText(text, filename, mime) {
     var url = URL.createObjectURL(new Blob([text], { type: mime }));
@@ -243,25 +418,36 @@
   }
 
   async function refreshCipherRules() {
-    var d = await api("/api/diff-rules", null, "cipher");
-    if (!d) return;
+    var d = await api("/api/diff-rules", null, "cipher", { channel: "cipher", host: cipherDrawer });
+    if (!d || cipherDrawer.classList.contains("hidden")) return;
     window.WHPanels.renderCipherRules(
       cipherDrawer,
       d.rules || [],
-      async function (key, enabled) { await api("/api/diff-rules/toggle", { rule_key: key, enabled: enabled }); refreshCipherRules(); },
-      async function (key) { await api("/api/diff-rules/delete", { rule_key: key }); refreshCipherRules(); }
+      async function (key, enabled) {
+        var t = await api("/api/diff-rules/toggle", { rule_key: key, enabled: enabled }, "cipher_toggle", { channel: "cipher", host: cipherDrawer });
+        if (t && !cipherDrawer.classList.contains("hidden")) refreshCipherRules();
+      },
+      async function (key) {
+        var del = await api("/api/diff-rules/delete", { rule_key: key }, "cipher_delete", { channel: "cipher", host: cipherDrawer });
+        if (del && !cipherDrawer.classList.contains("hidden")) refreshCipherRules();
+      }
     );
   }
 
   async function handleAction(act) {
-    var dom = $("profileSelect").value;
+    var brief = readBriefInputs();
+    var dom = brief.profile || DEFAULT_PROFILE;
     var text = editor.value;
-    var promptTxt = ($("promptInput") && $("promptInput").value) || "";
-    var evTxt = ($("evidenceInput") && $("evidenceInput").value) || "";
-    var bibTxt = ($("bibInput") && $("bibInput").value) || "";
+    var promptTxt = brief.prompt;
+    var evTxt = brief.evidence;
+    var bibTxt = brief.bib;
 
     if (act === "audit") {
-      var ar = await api("/api/audit", { text: text, domain_id: dom, evidence_text: evTxt, bib_text: bibTxt, assignment_prompt: promptTxt, use_oss: true }, act);
+      var auditPayload = applySharedBrief(
+        { text: text, domain_id: dom, evidence_text: evTxt, bib_text: bibTxt, assignment_prompt: promptTxt, use_oss: true },
+        brief
+      );
+      var ar = await api("/api/audit", auditPayload, act);
       if (ar) {
         window.WHPanels.renderLint(resultsHost, ar.lint || {}, jumpToLine);
         if (ar.passed === false) {
@@ -270,9 +456,27 @@
             resultsHost.firstChild
           );
         }
-        if (ar.fact_verify && ar.fact_verify.claims && ar.fact_verify.claims.length) {
-          var fc = ar.fact_verify.counts || {};
-          resultsHost.appendChild(window.WHPanels.makeCard(ar.fact_verify.passed ? "ok" : "err", "Fact Audit", "SUPPORTED: " + (fc.SUPPORTED || 0) + " | CONTRADICTED: " + (fc.CONTRADICTED || 0) + " | UNVERIFIED: " + (fc.UNVERIFIED || 0)));
+        if (ar.fact_verify) {
+          var fs = window.WHPanels.summarizeFact(ar.fact_verify);
+          resultsHost.appendChild(window.WHPanels.makeCard(fs.tone, "Fact Audit: " + fs.title, fs.summary));
+        } else if (ar.evidence_status === "strict_profile_missing_evidence" || (ar.strict_evidence_profile && !evTxt.trim())) {
+          resultsHost.appendChild(window.WHPanels.makeCard(
+            "warn",
+            "Strict Evidence Missing (" + (ar.profile_id || dom) + ")",
+            "This profile expects grounded source material, and no evidence was supplied. Paste source material in 2. Truth (pending verification)."
+          ));
+        } else if (ar.evidence_status === "truth_detached") {
+          resultsHost.appendChild(window.WHPanels.makeCard(
+            "warn",
+            "Fact Audit (Detached)",
+            "stages.truth is detached. Supplied material remains pending verification."
+          ));
+        } else {
+          resultsHost.appendChild(window.WHPanels.makeCard(
+            "",
+            "Fact Audit (Not Run)",
+            "No evidence supplied in 2. Truth. Paste source material (pending verification) to check factual claims."
+          ));
         }
         if (ar.cite_check && ar.cite_check.entries_count) {
           var cst = ar.cite_check.verification_status || (ar.cite_check.all_verified ? "verified" : (ar.cite_check.passed ? "unverified_offline" : "failed"));
@@ -288,15 +492,87 @@
           });
         }
         if (ar.reader_check) {
-          resultsHost.appendChild(window.WHPanels.makeCard("ok", "Reader Check (" + ar.reader_check.profile_id + ")", (ar.reader_check.questions_for_author || []).join("\n") + "\n\n" + (ar.reader_check.boundary_note || "")));
+          window.WHPanels.renderReaderCheck(resultsHost, ar.reader_check, {
+            append: true,
+            domainId: dom,
+            strictEvidenceProfile: Boolean(ar.strict_evidence_profile),
+            evidenceStatus: ar.evidence_status || "",
+            hasEvidence: Boolean(evTxt.trim())
+          });
         }
       }
     } else if (act === "prewrite") {
-      var pr = await api("/api/intake", { action: "prewrite", topic: titleInput.value || "Draft", domain_id: dom, assignment_prompt: promptTxt, evidence_snippets: evTxt ? [evTxt] : [] }, act);
-      if (pr) {
+      var fbDocId = (brief.feedback_doc_id || "").trim();
+      var fbPlat = (brief.platform || "").trim();
+      if (fbDocId && !fbPlat) {
+        nextRequestGen("results");
         window.WHPanels.clear(resultsHost);
-        resultsHost.appendChild(window.WHPanels.makeCard("ok", "Grounded Prewrite Outline", pr.outline_markdown || "", [
-          { label: "Insert into Editor", onClick: function () { editor.value = (pr.outline_markdown || "") + "\n" + editor.value; saveScenes(); } }
+        resultsHost.appendChild(window.WHPanels.makeCard(
+          "warn",
+          "Platform Required for Feedback Doc ID",
+          "Optional Feedback Doc ID applies to Grounded Outline only and requires an explicit non-blank Platform. Enter Platform in Brief or clear Feedback Doc ID."
+        ));
+        return;
+      }
+      var prePayload = applySharedBrief(
+        { action: "prewrite", topic: titleInput.value || "Draft", domain_id: dom, assignment_prompt: promptTxt, evidence_snippets: evTxt.trim() ? [evTxt] : [] },
+        brief
+      );
+      if (fbDocId) prePayload.feedback_doc_id = fbDocId;
+      var pr = await api("/api/intake", prePayload, act);
+      if (pr) {
+        var outlineScene = state.activeId;
+        var outlineSceneRev = state.sceneRev || 0;
+        window.WHPanels.clear(resultsHost);
+        if (pr.status === "detached") {
+          resultsHost.appendChild(window.WHPanels.makeCard("warn", "Prewrite Detached", "stages.intake is detached."));
+          return;
+        }
+        var pid = pr.profile_id || dom;
+        var loc = pr.locale || "";
+        var evCount = Number(pr.grounded_evidence_count) || 0;
+        if (Boolean(pr.strict_evidence_profile) && evCount === 0) {
+          resultsHost.appendChild(window.WHPanels.makeCard(
+            "warn",
+            "Strict Evidence Hint (" + pid + ")",
+            "This profile expects source material. Paste source material in 2. Truth (pending verification)."
+          ));
+        }
+        if (pr.reader_feedback) {
+          var fb = pr.reader_feedback;
+          var prov = fb.provenance || {};
+          var sc = fb.signal_counts || {};
+          var fbLines = [
+            "Scope: doc=" + (prov.doc_id || fbDocId) +
+            " | platform=" + (prov.platform || fbPlat) +
+            " | records=" + (prov.records_count || 0)
+          ];
+          var sigKeys = Object.keys(sc);
+          if (sigKeys.length) {
+            fbLines.push("Signals: " + sigKeys.map(function (k) { return k + "=" + sc[k]; }).join(", "));
+          } else if (fb.boundary_note) {
+            fbLines.push(fb.boundary_note);
+          }
+          resultsHost.appendChild(window.WHPanels.makeCard("warn", "Opt-In Reader Feedback (" + (fb.status || "unknown") + ")", fbLines.join("\n")));
+        }
+        var outlineMeta = pid + (loc ? " | " + loc : "") + (evCount > 0 ? " | " + evCount + " pending verification" : "");
+        resultsHost.appendChild(window.WHPanels.makeCard("", "Prewrite Outline (" + outlineMeta + ")", pr.outline_markdown || "", [
+          {
+            label: "Insert into Editor",
+            onClick: function () {
+              if (!isCurrentScene(outlineScene, outlineSceneRev)) {
+                nextRequestGen("results");
+                window.WHPanels.clear(resultsHost);
+                resultsHost.appendChild(window.WHPanels.makeCard("warn", "Outline Expired", "Active scene changed since this outline was generated. Re-run Grounded Outline for the current scene."));
+                return;
+              }
+              var curText = editor.value;
+              var md = pr.outline_markdown || "";
+              editor.value = curText ? (md + "\n" + curText) : md;
+              invalidateDoc();
+              refreshStats();
+            }
+          }
         ]));
       }
     } else if (act === "recipes") {
@@ -330,11 +606,9 @@
       var s = editor.selectionStart, e = editor.selectionEnd;
       var hasSel = e > s;
       var slice = hasSel ? text.slice(s, e) : text;
-      var reqScene = state.activeId;
-      var reqRev = state.docRev || 0;
       var pl = await api("/api/polish", { text: slice, domain_id: dom, mode: activePolishMode(), use_oss: true }, act);
       if (pl) {
-        if (pl.changed) showDiff(hasSel ? s : 0, hasSel ? e : text.length, slice, pl.polished_text, pl.stylometric_drift, true, text, reqScene, reqRev);
+        if (pl.changed) showDiff(hasSel ? s : 0, hasSel ? e : text.length, slice, pl.polished_text, pl.stylometric_drift, true, text);
         else {
           window.WHPanels.clear(resultsHost);
           resultsHost.appendChild(window.WHPanels.makeCard("ok", "Already Clean", "No changes needed in " + pl.mode + " mode."));
@@ -380,7 +654,7 @@
         (ds.pushback_questions || []).forEach(function (q) { resultsHost.appendChild(window.WHPanels.makeCard("warn", "Pushback Question", q)); });
       }
     } else if (act === "recon") {
-      var topic = titleInput.value || ($("promptInput") ? $("promptInput").value : "") || text.slice(0, 120);
+      var topic = titleInput.value || promptTxt || text.slice(0, 120);
       var rc = await api("/api/intake", { action: "recon", topic: topic, domain_id: dom, exemplars: [] }, act);
       if (rc) {
         window.WHPanels.clear(resultsHost);
@@ -391,7 +665,7 @@
           var detail = m.excerpt || m.rationale || "";
           return "- [" + lbl + (m.line ? " L" + m.line : "") + "] " + detail;
         }).join("\n");
-        var note = ws.evidence_isolation_note || "Exemplars calibrate craft/rhythm only; NEVER ground author claims.";
+        var note = ws.evidence_isolation_note || "Exemplars calibrate craft/rhythm only. Never ground author claims.";
         resultsHost.appendChild(window.WHPanels.makeCard("ok", "Task Recon (" + (rc.profile_id || dom) + ")", "Role: " + (rc.source_role || "exemplar") + " | Live search: " + (rc.live_search_status || "offline") + "\n" + note + (moves ? "\n" + moves : "")));
       }
     } else if (act === "collab_status") {
@@ -415,10 +689,18 @@
         resultsHost.appendChild(window.WHPanels.makeCard("ok", "Dynamic Rubric (" + (dr.profile_id || dom) + ")", summary));
       }
     } else if (act === "reader_check") {
-      var rch = await api("/api/editorial", { action: "reader_check", domain_id: dom, evidence_text: $("evidenceInput") ? $("evidenceInput").value : "", assignment_prompt: $("promptInput") ? $("promptInput").value : "" }, act);
+      var rchPayload = applySharedBrief(
+        { action: "reader_check", domain_id: dom, evidence_text: evTxt, assignment_prompt: promptTxt },
+        brief
+      );
+      var rch = await api("/api/editorial", rchPayload, act);
       if (rch) {
-        window.WHPanels.clear(resultsHost);
-        resultsHost.appendChild(window.WHPanels.makeCard("ok", "Reader Check (" + (rch.profile_id || dom) + ")", (rch.questions_for_author || []).map(function (q, i) { return (i + 1) + ". " + q; }).join("\n") + "\n\n" + (rch.boundary_note || "")));
+        window.WHPanels.renderReaderCheck(resultsHost, rch, {
+          append: false,
+          domainId: dom,
+          strictEvidenceProfile: Boolean(rch.strict_evidence_profile),
+          hasEvidence: Boolean(evTxt.trim())
+        });
       }
     } else if (act === "doctor") {
       var doc = await api("/api/doctor", null, act);
@@ -433,6 +715,7 @@
     if (fmt === "redline") {
       var snaps = state.snapshots[state.activeId] || [];
       if (!snaps.length || snaps[0].text === text) {
+        nextRequestGen("results");
         window.WHPanels.clear(resultsHost);
         resultsHost.appendChild(window.WHPanels.makeCard("warn", "Snapshot Baseline Required", "Click 'Snapshot' before editing, then export Redline DOCX to track real changes against your saved baseline."));
         return;
@@ -499,11 +782,9 @@
     btn.addEventListener("click", function () { handlePublish(btn.getAttribute("data-pub")); });
   });
   $("addSceneBtn").addEventListener("click", function () {
-    saveScenes();
-    var id = "sc-" + Date.now();
+    var id = "sc-" + Date.now() + "-" + (state.scenes.length + 1);
     state.scenes.push({ id: id, title: "Scene " + (state.scenes.length + 1), text: "" });
-    state.activeId = id;
-    syncEditor();
+    switchScene(id);
     saveScenes();
   });
   $("saveSnapBtn").addEventListener("click", function () {
@@ -527,9 +808,10 @@
 
   $("kbSearchBtn").addEventListener("click", async function () {
     var q = $("kbQueryInput").value.trim();
-    var r = await api("/api/kb", { action: "query", query: q }, "kb_query");
+    var r = await api("/api/kb", { action: "query", query: q }, "kb_query", { channel: "kb", host: $("kbResults") });
     if (r) window.WHPanels.renderKB($("kbResults"), r.hits || [], function (h) {
       editor.value += "\n\n> [" + (h.rel_path || h.slug) + "] " + (h.excerpt || "").slice(0, 200) + "\n";
+      invalidateDoc();
       refreshStats();
     });
   });
@@ -546,52 +828,66 @@
     if (!cipherDrawer.classList.contains("hidden")) refreshCipherRules();
   });
   $("acceptDiffBtn").addEventListener("click", function () {
-    if (!state.pendingDiff) return;
-    if (state.pendingDiff.sceneId !== state.activeId || state.pendingDiff.docRev !== (state.docRev || 0) || editor.value !== state.pendingDiff.snapshot) {
+    var d = state.pendingDiff;
+    if (!d) return;
+    if (!isPendingDiffFresh(d)) {
+      nextRequestGen("results");
       window.WHPanels.clear(resultsHost);
       resultsHost.appendChild(window.WHPanels.makeCard("warn", "Diff Expired", "Active scene or editor text changed since diff was computed. Re-run action."));
-      closeDiff();
+      closeDiff(d);
       return;
     }
-    editor.value = editor.value.slice(0, state.pendingDiff.start) + state.pendingDiff.after + editor.value.slice(state.pendingDiff.end);
-    state.docRev = (state.docRev || 0) + 1;
+    editor.value = editor.value.slice(0, d.start) + d.after + editor.value.slice(d.end);
+    invalidateDoc();
     refreshStats();
-    closeDiff();
   });
   $("learnDiffBtn").addEventListener("click", async function () {
-    if (!state.pendingDiff) return;
-    if (state.pendingDiff.sceneId !== state.activeId || state.pendingDiff.docRev !== (state.docRev || 0) || editor.value !== state.pendingDiff.snapshot) {
-      closeDiff();
+    var d = state.pendingDiff;
+    if (!d) return;
+    if (!isPendingDiffFresh(d)) {
+      nextRequestGen("results");
+      window.WHPanels.clear(resultsHost);
+      resultsHost.appendChild(window.WHPanels.makeCard("warn", "Diff Expired", "Active scene or editor text changed since diff was computed. Re-run action."));
+      closeDiff(d);
       return;
     }
-    var d = state.pendingDiff;
     editor.value = editor.value.slice(0, d.start) + d.after + editor.value.slice(d.end);
-    state.docRev = (state.docRev || 0) + 1;
+    invalidateDoc();
     refreshStats();
-    await api("/api/diff-rules/learn", { before: d.before, after: d.after, domain_id: $("profileSelect").value, rationale: "studio-accept" });
-    closeDiff();
-    if (!cipherDrawer.classList.contains("hidden")) refreshCipherRules();
+    var learned = await api("/api/diff-rules/learn", { before: d.before, after: d.after, domain_id: $("profileSelect").value, rationale: "studio-accept" }, "learn_rule", { channel: "background", host: null });
+    closeDiff(d);
+    if (learned && !cipherDrawer.classList.contains("hidden")) refreshCipherRules();
   });
   $("criticDiffBtn").addEventListener("click", async function () {
-    if (!state.pendingDiff) return;
-    var cm = await api("/api/publish", { format: "critic_diff", text: state.pendingDiff.before, revised_text: state.pendingDiff.after }, "critic_diff");
-    if (cm && cm.criticmarkup) {
+    var diff = state.pendingDiff;
+    if (!diff) return;
+    if (!isPendingDiffFresh(diff)) {
+      nextRequestGen("results");
+      window.WHPanels.clear(resultsHost);
+      resultsHost.appendChild(window.WHPanels.makeCard("warn", "Diff Expired", "Active scene or editor text changed since diff was computed. Re-run action."));
+      closeDiff(diff);
+      return;
+    }
+    var cm = await api("/api/publish", { format: "critic_diff", text: diff.before, revised_text: diff.after }, "critic_diff");
+    if (cm && cm.criticmarkup && state.pendingDiff === diff) {
       window.WHPanels.clear(resultsHost);
       resultsHost.appendChild(window.WHPanels.makeCard("ok", "CriticMarkup Diff (" + cm.changes_count + " changes)", cm.criticmarkup));
     }
   });
-  $("rejectDiffBtn").addEventListener("click", closeDiff);
+  $("rejectDiffBtn").addEventListener("click", function () { closeDiff(); });
 
   editor.addEventListener("input", function (ev) {
-    state.docRev = (state.docRev || 0) + 1;
+    invalidateDoc();
     if (ev.inputType === "insertFromPaste") state.pastedChars += (ev.data || "").length || 20;
     else state.humanChars += Math.max(1, (ev.data || "").length);
     updateAuthorship();
     refreshStats();
   });
-  titleInput.addEventListener("input", function () { saveScenes(); renderScenes(); });
+  titleInput.addEventListener("input", function () { invalidateDoc(); saveScenes(); renderScenes(); });
 
+  bindBriefInvalidation();
   loadScenes();
+  writeBriefInputs(emptyBrief());
   syncEditor();
   probeBackend();
 })();

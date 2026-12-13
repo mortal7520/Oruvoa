@@ -44,7 +44,7 @@ class TestSurfacesAndEvals(unittest.TestCase):
                 conn.request("GET", "/llms.txt")
                 self.assertEqual(conn.getresponse().status, 200)
                 conn.request("GET", "/")
-                self.assertIn(b"WriteHub v9.0 Studio", conn.getresponse().read())
+                self.assertIn(b"WriteHub v9.1 Studio", conn.getresponse().read())
 
                 body = json.dumps({"text": "值得注意的是，系统延时降至 12ms。", "domain_id": "tech_security_report", "use_oss": False})
                 conn.request("POST", "/api/lint", body=body, headers={"Content-Type": "application/json"})

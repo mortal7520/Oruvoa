@@ -647,7 +647,7 @@ def format_diagnostics_sarif(
     findings: Sequence[Mapping[str, Any] | Diagnostic],
     *,
     uri: str = "draft.md",
-    tool_version: str = "9.0.0",
+    tool_version: str = "9.1.0",
 ) -> Dict[str, object]:
     sev_map = {"blocking": "error", "review_required": "warning", "advisory": "note", "info": "note"}
     results: List[Dict[str, object]] = []

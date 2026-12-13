@@ -1,4 +1,4 @@
-# WriteHub v9.0.0
+# WriteHub v9.1.0
 
 > Zero-dependency Python writing orchestrator with a strict 5-layer / 6-stage architecture connecting 25 real MIT/Apache-2.0 OSS engines and 8 optional local sibling bridges (WebSearchCrawl, CollabHub, AnchorWheel, Ego-Lite, CuaDriver, Gmail, cf, NotebookLM), plus provenance boundary auditing, clause-aware fact verification, live citation/retraction checks, dialogue-aware Chinese lint & GEPA polishing, unbounded manuscript RTM, unified LSP, A2A Agent Card, and a 4-stage local Studio (:5292).
 

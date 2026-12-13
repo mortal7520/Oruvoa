@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from ...kernel.doc import compile_safe_user_regex, parse_document
 from ...kernel.manifest import is_module_enabled
-from ...kernel.profiles import resolve_profile
+from ...kernel.profiles import get_profile_guidance, resolve_locale, resolve_profile
 
 _LEGAL_NEG_RE = re.compile(r"(?:不得|禁止|不承担|排除|非|无|\b(?:not|no|never|without|exclude[sd]?|shall\s+not|no\s+longer)\b)[^.;,。；，]{0,22}$", re.I)
 _PROBE_NEG_RE = re.compile(r"(?:没有|缺少|尚未|并未|暂无|无|\b(?:no|not|without|missing|lacks?|lacking|never|zero)\b)[^.;,。；，\n]{0,18}$", re.I)
@@ -284,113 +284,621 @@ def audit_eq_slop(text: str) -> Dict[str, Any]:
     return {"ok": True, "passed": not any(f["severity"] == "review_required" for f in findings), "findings_count": len(findings), "findings": findings}
 
 
-def compare_drafts_style_controlled(draft_a: str, draft_b: str, *, evidence_text: str = "") -> Dict[str, Any]:
-    """Transparent factual comparator (replaces opaque magic-number formulas; uses deterministic evidence & anti-slop dominance)."""
-    ev_nums = set(_NUM_RE.findall(evidence_text or ""))
+_BARE_NUM_TOKEN_RE = re.compile(
+    r"(?:(?P<pre>[€$¥£])\s*)?(?<![0-9A-Za-z_])(?P<sign>[+-])?(?P<num>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)"
+    r"(?:\s*(?P<unit>%|％|(?:ms|us|seconds?|sec|minutes?|min|hours?|hr|KB|MB|GB|TB|QPS|RPS|TPS|Hz|kHz|MHz|GHz|USD|CNY|EUR|s|x)(?![A-Za-z])|秒|分钟|小时|倍|万|亿|元|美元))?",
+    re.I,
+)
+_VERIFY_MASK_SPAN_KINDS = frozenset({
+    "fenced_code",
+    "indented_code",
+    "display_math",
+    "inline_math",
+})
+_SCOPE_WORD_TOKEN_RE = re.compile(
+    r"(\d+(?:\.\d+)?|[A-Za-z\u00c0-\u024f_][A-Za-z0-9_\u00c0-\u024f]*|[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])"
+)
+_VERDICT_KEYS: Tuple[str, ...] = ("SUPPORTED", "PARTIALLY_SUPPORTED", "CONTRADICTED", "UNVERIFIED", "ABSTAINED")
 
-    def _facts(txt: str) -> Dict[str, Any]:
-        ir = parse_document(txt or "")
-        slop = audit_eq_slop(txt or "")
-        nums = set(_NUM_RE.findall(txt or ""))
-        ev_cov = round(len(nums & ev_nums) / max(1, len(ev_nums)), 3) if ev_nums else None
-        invented = sorted(nums - ev_nums) if ev_nums else []
+
+def _empty_verdict_counts() -> Dict[str, int]:
+    return {k: 0 for k in _VERDICT_KEYS}
+
+
+def _normalize_exact_text(text: str) -> str:
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    end = len(lines)
+    while end > start and not lines[end - 1].strip():
+        end -= 1
+    trimmed = lines[start:end]
+    if len(trimmed) == 1:
+        line = trimmed[0]
+        stripped = line.lstrip(" ")
+        lead = len(line) - len(stripped)
+        if (
+            1 <= lead <= 3
+            and stripped
+            and not stripped[0].isspace()
+            and not re.match(r"^(?:#{1,6}(?:\s|$)|[-*+](?:\s|$)|\d+[.)](?:\s|$)|>|`{3,}|~{3,}|\||<)", stripped)
+        ):
+            return stripped
+    return "\n".join(trimmed)
+
+
+def _matches_exact_evidence(
+    src: str,
+    ev: str,
+    verify_input: str = "",
+    *,
+    allow_masked_protected: bool = False,
+) -> bool:
+    norm_ev = _normalize_exact_text(ev)
+    if not norm_ev:
+        return False
+    if _normalize_exact_text(src) == norm_ev:
+        return True
+    return bool(allow_masked_protected and verify_input and verify_input != src and _normalize_exact_text(verify_input) == norm_ev)
+
+
+def _extract_bare_values(text: str) -> Set[str]:
+    out: Set[str] = set()
+    for m in _BARE_NUM_TOKEN_RE.finditer(text or ""):
+        pre = (m.group("pre") or "").strip().lower()
+        sign = (m.group("sign") or "").strip()
+        num = (m.group("num") or "").replace(",", "").strip()
+        unit = (m.group("unit") or "").strip().lower()
+        if unit == "％":
+            unit = "%"
+        out.add(f"{pre}{sign}{num}{unit}")
+    return out
+
+
+def _is_bare_numeric_evidence(evidence_text: str) -> bool:
+    ev = (evidence_text or "").strip()
+    if not ev or not _extract_bare_values(ev):
+        return False
+    rem = _BARE_NUM_TOKEN_RE.sub(" ", ev)
+    return rem.strip(" \t\r\n,;/|、") == ""
+
+
+def is_empty_draft(text: str, doc_ir: Any = None) -> bool:
+    """True when text has no non-whitespace content or no body content after frontmatter."""
+    src = text or ""
+    if not src.strip():
+        return True
+    ir = doc_ir if doc_ir is not None else parse_document(src)
+    return not bool((ir.body_text or "").strip())
+
+
+def _span_line_context(raw: str, body_start: int, sp: Any) -> Tuple[bool, bool]:
+    """Return (has_same_line_before, has_same_line_after) around the non-whitespace core of span sp."""
+    s, e = sp.start, sp.end
+    while s < e and raw[s] in " \t\r\n":
+        s += 1
+    while e > s and raw[e - 1] in " \t\r\n":
+        e -= 1
+    if s >= e:
+        return False, False
+    prev_nl = raw.rfind("\n", body_start, s)
+    line_start = (prev_nl + 1) if prev_nl != -1 else body_start
+    next_nl = raw.find("\n", e)
+    line_end = next_nl if next_nl != -1 else len(raw)
+    return bool(raw[line_start:s].strip()), bool(raw[e:line_end].strip())
+
+
+def _gap_structure_signature(gap: str) -> Tuple[str, ...]:
+    norm = gap.replace("\r\n", "\n").replace("\r", "\n")
+    parts = _SCOPE_WORD_TOKEN_RE.split(norm)
+    return tuple(p if idx % 2 == 0 else "<W>" for idx, p in enumerate(parts))
+
+
+def _span_placement_signature(ir: Any) -> Tuple[Tuple[Tuple[str, ...], ...], Tuple[Tuple[bool, bool], ...]]:
+    """Capture relative placement of protected spans with respect to neighboring text structure and same-line context."""
+    spans = ir.spans
+    if not spans:
+        return (), ()
+    raw = ir.raw_text
+    body_start = ir.body_start
+    slots: List[Tuple[str, ...]] = []
+    line_ctx: List[Tuple[bool, bool]] = []
+    pos = body_start
+    for sp in spans:
+        slots.append(_gap_structure_signature(raw[pos : sp.start]))
+        line_ctx.append(_span_line_context(raw, body_start, sp))
+        pos = sp.end
+    slots.append(_gap_structure_signature(raw[pos:]))
+    return tuple(slots), tuple(line_ctx)
+
+
+def _is_standalone_maskable_span(doc_ir: Any, sp: Any) -> bool:
+    if sp.kind not in _VERIFY_MASK_SPAN_KINDS:
+        return False
+    has_before, has_after = _span_line_context(doc_ir.raw_text, doc_ir.body_start, sp)
+    return (not has_before) and (not has_after)
+
+
+def check_source_invariants(text: str, source_ir: Any) -> Tuple[bool, List[str]]:
+    """Verify frontmatter and protected spans (content, order, and relative placement) from source_ir remain intact."""
+    if source_ir is None:
+        return True, []
+    ir = parse_document(text or "")
+    issues: List[str] = []
+    src_fm = source_ir.raw_text[: source_ir.body_start]
+    cand_fm = ir.raw_text[: ir.body_start]
+    if cand_fm != src_fm:
+        issues.append("frontmatter_modified")
+    src_spans = [(sp.kind, sp.raw) for sp in source_ir.spans]
+    cand_spans = [(sp.kind, sp.raw) for sp in ir.spans]
+    if cand_spans != src_spans:
+        issues.append("protected_spans_modified")
+    elif _span_placement_signature(ir) != _span_placement_signature(source_ir):
+        issues.append("protected_span_placement_modified")
+    return len(issues) == 0, issues
+
+
+def _mask_non_prose_for_verify(text: str, doc_ir: Any) -> str:
+    raw = doc_ir.raw_text
+    mask_spans = [sp for sp in doc_ir.spans if _is_standalone_maskable_span(doc_ir, sp)]
+    if doc_ir.body_start == 0 and not mask_spans:
+        return raw
+    chars = list(raw)
+    for i in range(doc_ir.body_start):
+        if chars[i] != "\n":
+            chars[i] = " "
+    for sp in mask_spans:
+        for i in range(sp.start, sp.end):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
+
+
+def _is_mapping_sequence(value: Any) -> bool:
+    return (
+        isinstance(value, Sequence)
+        and not isinstance(value, (str, bytes))
+        and all(isinstance(item, Mapping) for item in value)
+    )
+
+
+def _validate_verify_report(
+    rep: Any,
+) -> Tuple[Optional[str], Optional[Dict[str, int]], List[Mapping[str, Any]], List[Mapping[str, Any]]]:
+    """Validate a verifier report; return (error, counts, claims, caveat_warnings) failing closed."""
+    if not isinstance(rep, Mapping):
+        return "verifier_unavailable", None, [], []
+    rep_status = str(rep.get("status") or "").strip().lower()
+    if rep_status in ("detached", "module_detached"):
+        return "truth_detached", None, [], []
+
+    raw_counts = rep.get("counts")
+    raw_claims = rep.get("claims")
+    raw_warnings = rep.get("caveat_warnings")
+    if (
+        not rep.get("ok", True)
+        or not isinstance(raw_counts, Mapping)
+        or not raw_counts
+        or not _is_mapping_sequence(raw_claims)
+        or (raw_warnings is not None and not _is_mapping_sequence(raw_warnings))
+    ):
+        return "verifier_unavailable", None, [], []
+
+    counts = _empty_verdict_counts()
+    for k, v in raw_counts.items():
+        if k not in counts or isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return "verifier_inconsistent", None, [], []
+        counts[k] = v
+
+    claims = list(raw_claims)
+    caveat_warnings = list(raw_warnings or ())
+    claim_counts = _empty_verdict_counts()
+    for c in claims:
+        vd = c.get("verdict")
+        if not isinstance(vd, str) or vd not in claim_counts:
+            return "verifier_inconsistent", None, [], []
+        claim_counts[vd] += 1
+
+    if claim_counts != counts:
+        return "verifier_counts_claims_mismatch", counts, claims, caveat_warnings
+    return None, counts, claims, caveat_warnings
+
+
+def evaluate_draft_evidence(
+    text: str,
+    *,
+    evidence_text: str = "",
+    verify_fn: Optional[Callable[[str, str], Mapping[str, Any]]] = None,
+    doc_ir: Any = None,
+    allow_masked_protected: bool = False,
+    source_ir: Any = None,
+) -> Dict[str, Any]:
+    """Evaluate a single draft against explicit evidence without trusting passed alone or synthetic scores."""
+    src = text or ""
+    ev = evidence_text or ""
+    has_evidence = bool(ev.strip())
+    ir = doc_ir if doc_ir is not None else parse_document(src)
+    bare_ev = _is_bare_numeric_evidence(ev)
+    mask_allowed = bool(allow_masked_protected)
+    verify_input = _mask_non_prose_for_verify(src, ir) if mask_allowed else src
+    unmasked_exact = bool(has_evidence and _matches_exact_evidence(src, ev, allow_masked_protected=False))
+    exact_match = bool(
+        has_evidence
+        and (
+            unmasked_exact
+            or (mask_allowed and _matches_exact_evidence(src, ev, verify_input, allow_masked_protected=True))
+        )
+    )
+
+    res: Dict[str, Any] = {
+        "has_evidence": has_evidence,
+        "verification_mode": "missing_evidence",
+        "status": "missing_evidence",
+        "verified": False,
+        "eligible": False,
+        "hard_failed": False,
+        "exact_evidence_match": False,
+        "exact_unmasked_match": False,
+        "bare_numeric_evidence": bare_ev,
+        "verdict_counts": _empty_verdict_counts(),
+        "claims": [],
+        "caveat_warnings": [],
+        "disqualifying_reasons": [],
+    }
+
+    if is_empty_draft(src, ir):
+        res.update(verification_mode="empty_draft", status="empty_draft", hard_failed=True, disqualifying_reasons=["empty_draft"])
+        return res
+
+    if not has_evidence:
+        return res
+
+    res["exact_evidence_match"] = exact_match
+    res["exact_unmasked_match"] = unmasked_exact
+
+    if verify_fn is None:
+        if exact_match:
+            res.update(verification_mode="unverified_exact_text_only", status="unverified_exact_match")
+        else:
+            res.update(
+                verification_mode="bare_numeric_coverage_diagnostic" if bare_ev else "unverified_no_verifier",
+                status="bare_numeric_only" if bare_ev else "unverified_no_verifier",
+            )
+        return res
+
+    rep = verify_fn(verify_input, ev)
+    rep_err, counts, claims, caveat_warnings = _validate_verify_report(rep)
+    if rep_err is not None or counts is None:
+        if rep_err == "verifier_counts_claims_mismatch" and counts is not None:
+            res.update(
+                verification_mode=str(rep.get("verification_mode") or "deterministic"),
+                status="verifier_inconsistent",
+                verdict_counts=counts,
+                claims=claims,
+                caveat_warnings=caveat_warnings,
+                disqualifying_reasons=["verifier_counts_claims_mismatch"],
+            )
+        else:
+            err_code = rep_err or "verifier_unavailable"
+            res.update(verification_mode=err_code, status=err_code, disqualifying_reasons=[err_code])
+        return res
+
+    disqualifiers: List[str] = []
+    for c in claims:
+        vd = c["verdict"]
+        if vd in ("CONTRADICTED", "UNVERIFIED", "PARTIALLY_SUPPORTED"):
+            disqualifiers.append(f"{vd} (L{c.get('line', 0)}): {c.get('reason', '')}".strip())
+    for w in caveat_warnings:
+        disqualifiers.append(f"CAVEAT_DROPPED (L{w.get('line', 0)}): missing '{w.get('missing_caveat', '')}' from {w.get('card_id', '')}".strip())
+
+    any_semantic_review = bool(rep.get("needs_semantic_review")) or any(bool(c.get("needs_semantic_review")) for c in claims)
+    if counts["CONTRADICTED"] > 0:
+        status, verified, eligible, hard_failed = "contradicted", False, False, True
+    elif counts["UNVERIFIED"] > 0:
+        status, verified, eligible, hard_failed = "unverified", False, False, True
+    elif counts["PARTIALLY_SUPPORTED"] > 0:
+        status, verified, eligible, hard_failed = "partially_supported", False, False, True
+    elif caveat_warnings:
+        status, verified, eligible, hard_failed = "caveat_dropped", False, False, True
+    elif "passed" in rep and rep["passed"] is False:
+        status, verified, eligible, hard_failed = "verifier_inconsistent", False, False, False
+        disqualifiers.append("verifier_passed_false_mismatch")
+    elif counts["SUPPORTED"] > 0 and counts["ABSTAINED"] > 0:
+        status, verified, eligible, hard_failed = "supported_with_abstained", False, False, False
+    elif counts["SUPPORTED"] > 0:
+        can_auto_verify = exact_match and not any_semantic_review
+        status = "supported"
+        if can_auto_verify and source_ir is not None:
+            source_raw = str(getattr(source_ir, "raw_text", "") or "").replace("\r\n", "\n").replace("\r", "\n")
+            if src.replace("\r\n", "\n").replace("\r", "\n") != source_raw:
+                can_auto_verify = False
+                status = "source_revision_requires_review"
+        verified, eligible, hard_failed = can_auto_verify, True, False
+    elif counts["ABSTAINED"] > 0:
+        status, verified, eligible, hard_failed = "abstained_only", False, False, False
+    else:
+        status, verified, eligible, hard_failed = "no_verifiable_claims", False, False, False
+
+    res.update(
+        verification_mode=str(rep.get("verification_mode") or "deterministic"),
+        status=status,
+        verified=verified,
+        eligible=eligible,
+        hard_failed=hard_failed,
+        verdict_counts=counts,
+        claims=claims,
+        caveat_warnings=caveat_warnings,
+        disqualifying_reasons=disqualifiers,
+    )
+    return res
+
+
+def compare_drafts_style_controlled(
+    draft_a: str,
+    draft_b: str,
+    *,
+    evidence_text: str = "",
+    source_text: str = "",
+    lint_fn: Optional[Callable[[str], Mapping[str, Any]]] = None,
+    verify_fn: Optional[Callable[[str, str], Mapping[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Evidence-gated factual diagnostic comparator (no heuristic style votes; semantic judge always required)."""
+    if not is_module_enabled("stages.craft"):
+        return {
+            "ok": True,
+            "status": "detached",
+            "methodology": "evidence_factual_diagnostic",
+            "decision_basis": "module_detached",
+            "semantic_judge_required": True,
+            "semantic_endorsement": False,
+            "winner": "tie",
+            "margin": 0,
+            "draft_a": {},
+            "draft_b": {},
+        }
+
+    ev = evidence_text or ""
+    has_evidence = bool(ev.strip())
+    is_bare_ev = _is_bare_numeric_evidence(ev)
+    bare_ev_vals = _extract_bare_values(ev) if is_bare_ev else set()
+    src_ir = parse_document(source_text) if (source_text or "").strip() else None
+
+    def _inspect(txt: str) -> Dict[str, Any]:
+        s = txt or ""
+        ir = parse_document(s)
+        slop = audit_eq_slop(s)
+        empty = is_empty_draft(s, ir)
+        inv_ok, inv_issues = check_source_invariants(s, src_ir)
+        allow_masked_protected = bool(src_ir is not None and inv_ok)
+        blocking = 0
+        review_count = 0
+        advisory_count = 0
+        lint_checked = False
+        if lint_fn is not None:
+            lint_checked = True
+            lres = lint_fn(s)
+            if isinstance(lres, Mapping):
+                blocking = int(lres.get("blocking_count", 0))
+                review_count = int(lres.get("review_count", 0))
+                advisory_count = int(lres.get("advisory_count", 0))
+        ev_diag = evaluate_draft_evidence(
+            s,
+            evidence_text=ev,
+            verify_fn=verify_fn,
+            doc_ir=ir,
+            allow_masked_protected=allow_masked_protected,
+            source_ir=src_ir,
+        )
         lines = [ln.strip() for ln in ir.masked_raw[ir.body_start :].splitlines() if ln.strip()]
         md_ratio = round(sum(1 for ln in lines if re.match(r"^(?:[-*#]|\d+\.)\s+", ln)) / max(1, len(lines)), 3)
+        bare_cov: Optional[float] = None
+        bare_unmatched_count = 0
+        if bare_ev_vals:
+            cand_vals = _extract_bare_values(ir.masked_raw[ir.body_start :])
+            bare_cov = round(len(cand_vals & bare_ev_vals) / max(1, len(bare_ev_vals)), 3)
+            bare_unmatched_count = len(cand_vals - bare_ev_vals)
+        disqualifiers = list(ev_diag["disqualifying_reasons"])
+        if blocking > 0:
+            disqualifiers.append(f"lint_blocking:{blocking}")
+        eligible = (not empty) and inv_ok and (blocking == 0) and ev_diag["verified"]
         return {
-            "evidence_number_coverage": ev_cov,
-            "unmatched_numbers_count": len(invented),
+            "is_empty": empty,
+            "invariants_preserved": inv_ok,
+            "invariant_issues": inv_issues,
+            "eligible": eligible,
+            "blocking_count": blocking,
+            "review_count": review_count,
+            "advisory_count": advisory_count,
+            "lint_checked": lint_checked,
+            "evidence_verified": ev_diag["verified"],
+            "evidence_status": ev_diag["status"],
+            "verdict_counts": ev_diag["verdict_counts"],
+            "claims": ev_diag["claims"],
+            "caveat_warnings": ev_diag["caveat_warnings"],
+            "disqualifying_reasons": disqualifiers,
+            "evidence": ev_diag,
+            "bare_numeric_coverage": bare_cov,
+            "bare_unmatched_numbers_count": bare_unmatched_count,
+            "evidence_number_coverage": bare_cov,
+            "unmatched_numbers_count": bare_unmatched_count,
             "slop_flags_count": slop["findings_count"],
             "sentence_cv": float(ir.metrics["sentence_cv"]),
             "markdown_density": md_ratio,
-            "chars": len(txt or ""),
+            "chars": len(s),
         }
 
-    fa, fb = _facts(draft_a), _facts(draft_b)
-    a_wins, b_wins = 0, 0
-    if ev_nums:
-        if (fa["evidence_number_coverage"] or 0.0) > (fb["evidence_number_coverage"] or 0.0):
-            a_wins += 2
-        elif (fb["evidence_number_coverage"] or 0.0) > (fa["evidence_number_coverage"] or 0.0):
-            b_wins += 2
-        if fa["unmatched_numbers_count"] < fb["unmatched_numbers_count"]:
-            a_wins += 1
-        elif fb["unmatched_numbers_count"] < fa["unmatched_numbers_count"]:
-            b_wins += 1
-    if fa["slop_flags_count"] < fb["slop_flags_count"]:
-        a_wins += 1
-    elif fb["slop_flags_count"] < fa["slop_flags_count"]:
-        b_wins += 1
-    if fa["markdown_density"] < fb["markdown_density"] - 0.15:
-        a_wins += 1
-    elif fb["markdown_density"] < fa["markdown_density"] - 0.15:
-        b_wins += 1
-    winner = "A" if a_wins > b_wins else ("B" if b_wins > a_wins else "tie")
+    fa, fb = _inspect(draft_a), _inspect(draft_b)
+    winner = "tie"
+    margin = 0
+    methodology = "evidence_factual_diagnostic"
+    decision_basis = "missing_evidence_abstained"
+
+    if not has_evidence:
+        decision_basis = "missing_evidence_abstained"
+    elif verify_fn is not None:
+        a_ok = fa["eligible"]
+        b_ok = fb["eligible"]
+        a_viable = (not fa["is_empty"]) and fa["invariants_preserved"] and (fa["blocking_count"] == 0) and bool(fa["evidence"]["eligible"])
+        b_viable = (not fb["is_empty"]) and fb["invariants_preserved"] and (fb["blocking_count"] == 0) and bool(fb["evidence"]["eligible"])
+        if fa["evidence_status"] == "truth_detached" or fb["evidence_status"] == "truth_detached":
+            decision_basis = "truth_detached_abstained"
+        elif a_ok and not b_viable:
+            winner, margin, decision_basis = "A", 1, "evidence_verified_sole_eligible"
+        elif b_ok and not a_viable:
+            winner, margin, decision_basis = "B", 1, "evidence_verified_sole_eligible"
+        elif a_viable and b_viable:
+            decision_basis = "both_verified_semantic_judge_required" if (a_ok and b_ok) else "both_supported_semantic_judge_required"
+        else:
+            decision_basis = "neither_verified_abstained"
+    elif is_bare_ev:
+        methodology = "bare_numeric_coverage_diagnostic"
+        a_struct = (not fa["is_empty"]) and fa["invariants_preserved"] and (fa["blocking_count"] == 0)
+        b_struct = (not fb["is_empty"]) and fb["invariants_preserved"] and (fb["blocking_count"] == 0)
+        a_cov = float(fa["bare_numeric_coverage"] or 0.0) if a_struct else 0.0
+        b_cov = float(fb["bare_numeric_coverage"] or 0.0) if b_struct else 0.0
+        a_unm = int(fa["bare_unmatched_numbers_count"])
+        b_unm = int(fb["bare_unmatched_numbers_count"])
+        if a_struct and a_cov > 0.0 and (not b_struct or (a_cov > b_cov and a_unm <= b_unm) or (a_cov == b_cov and a_unm < b_unm)):
+            winner, margin, decision_basis = "A", 1, "bare_numeric_coverage_diagnostic_only"
+        elif b_struct and b_cov > 0.0 and (not a_struct or (b_cov > a_cov and b_unm <= a_unm) or (b_cov == a_cov and b_unm < a_unm)):
+            winner, margin, decision_basis = "B", 1, "bare_numeric_coverage_diagnostic_only"
+        else:
+            decision_basis = "bare_numeric_coverage_tie"
+    else:
+        decision_basis = "unverified_no_verifier_abstained"
+
     return {
         "ok": True,
-        "methodology": "deterministic_factual_dominance",
-        "semantic_judge_required": winner == "tie",
+        "methodology": methodology,
+        "decision_basis": decision_basis,
+        "semantic_judge_required": True,
+        "semantic_endorsement": False,
         "winner": winner,
-        "margin": abs(a_wins - b_wins),
+        "margin": margin,
         "draft_a": fa,
         "draft_b": fb,
     }
 
 
+_EXECUTED_CHECK_LABELS: Dict[str, Dict[str, str]] = {
+    "zh-CN": {
+        "lint": "内置核心规则与领域合规检查",
+        "fact_verify": "草稿主张与实测材料的事实核对",
+        "provenance_boundary": "写作要求与实测材料的溯源边界检查",
+        "dynamic_rubric": "基于参考范文的节奏统计对照（范文不充当作者事实）",
+        "cite_check": "参考文献与引用标识核验",
+    },
+    "en-US": {
+        "lint": "Core built-in compliance and domain lint rules",
+        "fact_verify": "Draft claim verification against supplied evidence",
+        "provenance_boundary": "Boundary check separating assignment goals from supplied evidence",
+        "dynamic_rubric": "Rhythm comparison against reference exemplars (exemplars never ground claims)",
+        "cite_check": "Bibliography and citation verification",
+    },
+}
+
+
 def build_reader_check(
     domain_id: str,
     *,
+    text: str = "",
     has_evidence: bool = False,
     has_assignment_prompt: bool = False,
     has_exemplars: bool = False,
+    audience: str = "",
+    locale: str = "",
+    platform: str = "",
+    executed_checks: Optional[Sequence[str]] = None,
+    lint_external_engines: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Restored Turn 13 reader-oriented self-check & explicit machine-audit boundary statement."""
+    """Build localized author self-check prompts, reporting machine_checked_scope only when checks actually ran."""
     prof = resolve_profile(domain_id)
     pid = prof["id"]
-    if pid in ("fiction_novel", "screenplay_av"):
-        qs = [
-            "开篇前 300 字是否让读者立刻进入人物处境，而不是大段设定说明？",
-            "角色对话听起来像活人说话，还是像作者借角色嘴巴讲道理？",
-            "读完这一节，读者有没有一个具体理由想点下一章？",
-        ]
-    elif pid in ("academic", "technical_doc", "medical_clinical", "legal_patent"):
-        qs = [
-            "每个数字、基线和结论是否都能溯源到真实一手材料或实验记录？",
-            "最挑剔的审稿人/法务/工程师第一眼会质疑哪一条假设或边界条件？",
-            "是否存在未标注前提的过度泛化或把任务目标写成了实测结果？",
-        ]
-    elif pid in ("ecommerce_ad", "launch_marketing"):
-        qs = [
-            "买家最关心的交付物、价格、运行条件与不适用边界是否说清了？",
-            "未实测的效果是否老实说明了尚未实测，而不是用模糊夸大词蒙混？",
-            "删掉所有形容词后，剩下的事实本身还足以让人下单/试用吗？",
-        ]
+    draft_txt = text.strip() if isinstance(text, str) else ""
+    audience_txt = audience.strip() if isinstance(audience, str) else ""
+    platform_txt = platform.strip() if isinstance(platform, str) else ""
+    eff_locale = resolve_locale(locale, domain_id=domain_id, texts=(draft_txt, audience_txt, platform_txt))
+    guidance = get_profile_guidance(pid, locale=eff_locale)
+    is_zh = eff_locale == "zh-CN"
+
+    qs = list(guidance["reader_check_prompts"])
+    author_context: Dict[str, str] = {}
+    if audience_txt:
+        author_context["audience"] = audience_txt
+    if platform_txt:
+        author_context["platform"] = platform_txt
+    if author_context:
+        if is_zh:
+            bits = [
+                f"读者：{audience_txt}" if audience_txt else "",
+                f"平台：{platform_txt}" if platform_txt else "",
+            ]
+            ctx_label = "，".join(b for b in bits if b)
+            qs.append(f"对照你设定的写作背景（{ctx_label}），背景铺垫、用词分寸与细节取舍是否合适？")
+        else:
+            bits = [
+                f"audience: {audience_txt}" if audience_txt else "",
+                f"platform: {platform_txt}" if platform_txt else "",
+            ]
+            ctx_label = ", ".join(b for b in bits if b)
+            qs.append(f"Against your stated brief ({ctx_label}), do the context, register, and level of detail fit?")
+
+    ran_keys = [str(c).strip() for c in (executed_checks or ()) if isinstance(c, str) and str(c).strip()]
+    ext_engines = [str(e).strip() for e in (lint_external_engines or ()) if isinstance(e, str) and str(e).strip()]
+    if ran_keys:
+        label_map = dict(_EXECUTED_CHECK_LABELS[eff_locale])
+        if ext_engines:
+            joined = ", ".join(dict.fromkeys(ext_engines))
+            label_map["lint"] = (
+                f"{label_map['lint']}（含已运行外部引擎：{joined}）"
+                if is_zh
+                else f"{label_map['lint']} (external engines run: {joined})"
+            )
+        checked = [label_map.get(k, k) for k in dict.fromkeys(ran_keys)]
+        mode = "audit_attached_prompts"
+        boundary_note = (
+            "已执行的机检仅覆盖上述规则，不代表目标读者认可、观点成立或已完成真实读者测试。"
+            if is_zh
+            else "Executed automated checks cover only the listed rules and do not mean real readers tested or approved the draft."
+        )
     else:
-        qs = [
-            "收件人/读者 5 秒内能看懂你的核心结论或诉求吗？",
-            "有没有删掉客套废话、保留了真正有信息量的细节与下一步动作？",
-        ]
-    checked = ["语法/拼写/排版与领域合规规则"]
-    if has_evidence:
-        checked.append("草稿主张与实测材料的原子事实对账")
-    if has_assignment_prompt:
-        checked.append("写作要求(目标) vs 实测材料的溯源边界")
-    if has_exemplars:
-        checked.append("基于参考范文的动态节奏标尺(范文严禁充当作者事实)")
-    return {
+        checked = []
+        mode = "static_prompts_only"
+        boundary_note = (
+            "以下仅为静态作者自查与非引导式试读提示，并非自动化机检结论，也不代表已完成真实读者测试。"
+            if is_zh
+            else "These are static author self-check and non-leading feedback prompts only, not an automated check verdict and not feedback from real readers."
+        )
+
+    out: Dict[str, Any] = {
         "ok": True,
+        "mode": mode,
         "profile_id": pid,
+        "profile_family": guidance["family"],
+        "strict_evidence_profile": bool(prof.get("strict_evidence")),
+        "locale": eff_locale,
         "questions_for_author": qs,
-        "machine_checked_scope": checked,
-        "boundary_note": "机检通过只代表已查项未踩红线，不等于目标读者满意、观点深刻或原创度高。",
+        "stage_notes": dict(guidance["stage_notes"]),
+        "boundary_note": boundary_note,
     }
+    if author_context:
+        out["author_context"] = author_context
+    if checked:
+        out["machine_checked_scope"] = checked
+    _ = (has_evidence, has_assignment_prompt, has_exemplars)
+    return out
 
 
 __all__ = [
     "analyze_de_spin",
     "audit_eq_slop",
     "build_reader_check",
+    "check_source_invariants",
     "compare_drafts_style_controlled",
     "evaluate_dfquad",
+    "evaluate_draft_evidence",
+    "is_empty_draft",
     "run_editorial_playbook",
     "run_hostile_review",
 ]

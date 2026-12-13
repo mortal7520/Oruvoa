@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "write-hub"
-version = "9.0.0"
+version = "9.1.0"
 description = "Zero-dependency Python writing orchestrator with strict 5-layer / 6-stage architecture connecting 25 local OSS engines and local sibling bridges (WebSearchCrawl, CollabHub, AnchorWheel, Ego-Lite, CuaDriver), live citation/retraction checks, provenance & fact verification, anti-slop craft, manuscript RTM, SARIF/LSP, and 4-stage local Studio."
 readme = "README.md"
 license = { text = "MIT" }

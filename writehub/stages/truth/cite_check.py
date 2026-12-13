@@ -21,7 +21,7 @@ _DOI_PFX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.I)
 _YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _ALLOWED_API_HOSTS = frozenset({"api.openalex.org", "api.crossref.org"})
 _MAX_RESP_BYTES = 2 * 1024 * 1024
-_UA = "WriteHub/9.0 (https://github.com/mortal7520/write-hub; polite scholarly verifier)"
+_UA = "WriteHub/9.1 (https://github.com/mortal7520/write-hub; polite scholarly verifier)"
 
 
 class _AllowlistedRedirect(urllib.request.HTTPRedirectHandler):

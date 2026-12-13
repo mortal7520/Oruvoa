@@ -176,6 +176,10 @@ _TRANSITION_NUM_RE = re.compile(
 _APPOSITIVE_RATIO_RE = re.compile(r"^(?:an?\s+|约|高达|带来|实现|即)?\d+(?:\.\d+)?\s*(?:x|倍)\b", re.I)
 
 
+def _same_clause_wording(a: str, b: str) -> bool:
+    return (a or "").strip() == (b or "").strip()
+
+
 def _split_clauses(text: str) -> List[Tuple[int, str]]:
     """Split text into verifiable claims while keeping conditional caveat & appositive ratio clauses attached."""
     out: List[Tuple[int, str]] = []
@@ -264,6 +268,7 @@ def verify_claims(
         c_toks = _tokens(seg)
         c_nums = _parse_nums(seg)
         c_comps = [(m.group(1).lower(), m.group(2).lower()) for rx in (_COMP_EN_RE, _COMP_ZH_RE) for m in rx.finditer(seg)]
+        needs_review = False
         if _OPINION_RE.search(seg) and not c_nums:
             verdict, reason, best = "ABSTAINED", "Non-factual opinion or question.", None
         elif _AMBIG_RE.search(seg) and not c_nums:
@@ -310,9 +315,14 @@ def verify_claims(
                 elif num_checks and all(x is None for x in num_checks):
                     verdict, reason = "UNVERIFIED", "Numeric assertion has no matching unit in evidence."
                 else:
-                    verdict, reason = "SUPPORTED", f"Verified against {best['card_id']} (L{best['line']})."
+                    verdict = "SUPPORTED"
                     if best["caveat"] and not _CAVEAT_RE.search(seg):
                         caveat_warnings.append({"line": ln_no, "card_id": best["card_id"], "missing_caveat": best["caveat"]})
+                    if _same_clause_wording(seg, best["text"]):
+                        reason = f"Verified against {best['card_id']} (L{best['line']})."
+                    else:
+                        needs_review = True
+                        reason = f"Only deterministic checks passed against {best['card_id']} (L{best['line']}); wording differs and needs semantic review."
 
         used_llm = False
         if use_local_llm and verdict == "UNVERIFIED" and combined_ev.strip():
@@ -331,6 +341,7 @@ def verify_claims(
             "evidence_card_id": best["card_id"] if best else "",
             "evidence_line": best["line"] if best else 0,
             "evidence_quote": best["text"][:160] if best else "",
+            "needs_semantic_review": needs_review,
             "via_local_llm": used_llm,
         })
 
@@ -338,6 +349,7 @@ def verify_claims(
     return {
         "ok": True,
         "passed": passed,
+        "needs_semantic_review": any(c["needs_semantic_review"] for c in claims),
         "verification_mode": "local_llm+deterministic" if any(c["via_local_llm"] for c in claims) else "deterministic",
         "cards_count": len(ev_cards),
         "counts": counts,

@@ -3,7 +3,68 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+
+
+def _iter_evidence_sources(*sources: Any) -> Iterator[Any]:
+    """Flatten only top-level evidence sources (scalar str/Mapping or non-byte Sequence)."""
+    for src in sources:
+        if src is None or isinstance(src, (bytes, bytearray, memoryview, range)):
+            continue
+        if isinstance(src, (str, Mapping)):
+            yield src
+        elif isinstance(src, Sequence):
+            yield from src
+
+
+def _normalize_evidence_text(raw: str) -> Optional[str]:
+    """Canonicalize line endings and drop outer blank lines while preserving meaningful whitespace."""
+    lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    start, end = 0, len(lines)
+    while start < end and not lines[start].strip():
+        start += 1
+    while end > start and not lines[end - 1].strip():
+        end -= 1
+    return "\n".join(lines[start:end]) if start < end else None
+
+
+def _extract_evidence_text(entry: Any) -> Optional[str]:
+    """Extract normalized text from a plain string or strictly evidence-roled mapping."""
+    if isinstance(entry, str):
+        return _normalize_evidence_text(entry)
+    if not isinstance(entry, Mapping):
+        return None
+    declared_roles = [entry[key] for key in ("source_role", "role") if key in entry]
+    if not declared_roles or any(
+        not isinstance(role, str) or role.strip().lower() != "evidence"
+        for role in declared_roles
+    ):
+        return None
+    chosen: Optional[str] = None
+    for key in ("text", "content"):
+        val = entry.get(key)
+        if val is None:
+            continue
+        if not isinstance(val, str):
+            return None
+        norm = _normalize_evidence_text(val)
+        if norm is None:
+            continue
+        if chosen is not None and norm != chosen:
+            return None
+        chosen = norm
+    return chosen
+
+
+def normalize_evidence_items(*sources: Any) -> Tuple[str, ...]:
+    """Select, role-isolate, and deduplicate ordered writer-supplied evidence items without caps or record stringification."""
+    return tuple(
+        dict.fromkeys(
+            item
+            for entry in _iter_evidence_sources(*sources)
+            if (item := _extract_evidence_text(entry)) is not None
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -19,9 +80,18 @@ class WritingTask:
     audience: str = ""
     constraints: Dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "evidence_items", normalize_evidence_items(self.evidence_items))
+
+    @classmethod
+    def from_sources(cls, *sources: Any, **kwargs: Any) -> "WritingTask":
+        """Build a WritingTask from raw evidence sources normalized once via __post_init__."""
+        raw_items: Any = tuple(_iter_evidence_sources(*sources))
+        return cls(evidence_items=raw_items, **kwargs)
+
     @property
     def evidence_text(self) -> str:
-        return "\n\n".join(x.strip() for x in self.evidence_items if str(x).strip())
+        return "\n\n".join(self.evidence_items)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -188,4 +258,5 @@ __all__ = [
     "WritingTask",
     "coerce_bool",
     "normalize_diagnostic",
+    "normalize_evidence_items",
 ]

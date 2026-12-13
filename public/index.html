@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>WriteHub v9.0 Studio</title>
+  <title>WriteHub v9.1 Studio</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body data-mode="spar">
   <header class="topbar">
     <div class="brand">
       <strong>WriteHub</strong>
-      <span class="ver">v9.0</span>
+      <span class="ver">v9.1</span>
       <span id="connBadge" class="badge">Connecting...</span>
     </div>
     <div class="silence-knob" role="group" aria-label="Writing Mode">
@@ -106,6 +106,29 @@
           <label for="promptInput">Assignment Goal / Brief (NEVER treated as proven evidence)</label>
           <textarea id="promptInput" rows="2" placeholder="Paste task requirements or target goals (kept isolated from real evidence)..."></textarea>
         </div>
+        <div class="brief-fields" role="group" aria-label="Optional Author Brief Scope">
+          <div class="brief-field">
+            <label for="localeSelect">Locale</label>
+            <select id="localeSelect" name="locale">
+              <option value="">Auto</option>
+              <option value="zh-CN">zh-CN</option>
+              <option value="en-US">en-US</option>
+            </select>
+          </div>
+          <div class="brief-field">
+            <label for="platformInput">Platform</label>
+            <input id="platformInput" name="platform" type="text" placeholder="Optional platform (e.g. wechat)" autocomplete="off">
+          </div>
+          <div class="brief-field brief-field-full">
+            <label for="audienceInput">Audience</label>
+            <input id="audienceInput" name="audience" type="text" placeholder="Optional reader audience (brief only, not evidence)" autocomplete="off">
+          </div>
+          <div class="brief-field brief-field-full">
+            <label for="feedbackDocIdInput">Feedback Doc ID (Outline only, requires Platform)</label>
+            <input id="feedbackDocIdInput" name="feedback_doc_id" type="text" placeholder="Optional telemetry doc_id (outline only)" autocomplete="off" aria-describedby="feedbackDocHint">
+            <div id="feedbackDocHint" class="field-hint">Opt-in for Grounded Outline only, requires Platform. Noisy reader signals, never proven evidence.</div>
+          </div>
+        </div>
         <div class="tool-grid">
           <button type="button" data-action="prewrite" class="tool-btn">Grounded Outline</button>
           <button type="button" data-action="recon" class="tool-btn">Task Recon</button>
@@ -118,8 +141,8 @@
 
       <section class="stage-pane hidden" data-stage-pane="truth">
         <div class="evidence-box">
-          <label for="evidenceInput">Grounded Evidence (Facts / Numbers / Excerpts)</label>
-          <textarea id="evidenceInput" rows="2" placeholder="Paste verified facts or excerpts — or leave blank to query local KB..."></textarea>
+          <label for="evidenceInput">Supplied Evidence Material (Pending Verification, separate from Assignment Brief)</label>
+          <textarea id="evidenceInput" rows="2" placeholder="Paste source facts, numbers, or excerpts (pending verification) — or leave blank to query local KB..."></textarea>
         </div>
         <div class="evidence-box">
           <label for="bibInput">References / BibTeX / DOIs (Optional)</label>

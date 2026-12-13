@@ -1,8 +1,8 @@
 <div align="center">
 
-# WriteHub v9.0
+# WriteHub v9.1.0
 
-**零运行时依赖的 Python 写作编排器：基于 AST 强约束的 5 层 / 6 阶段清晰骨架，编排 25 个本地开源引擎与 8 个可选本机生态桥接，补齐来源边界防火、条款级事实与实时撤稿核验、对白豁免中文审校、全书级 RTM、统一 LSP、A2A 发现与 4 阶段本地工作台（`:5292`）。**
+**零运行时依赖的 Python 写作编排器：基于 AST 强约束的 5 层 / 6 阶段架构，连接 25 个本地开源引擎与 8 个可选本机生态桥接，提供来源边界检查、确定性条款级事实与引文核验、对白豁免中文审校、全书级 RTM、统一 LSP、A2A 发现与 4 阶段本地工作台（`:5292`）。**
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [在线静态工作台](https://mortal7520.github.io/write-hub/) | [版本发布](https://github.com/mortal7520/write-hub/releases)
 
@@ -17,21 +17,21 @@
 
 ---
 
-## 为什么升级到 WriteHub v9.0
+## 为什么升级到 WriteHub v9.1.0
 
-WriteHub v9.0 彻底清除了历史杂物目录、所有人为代码行数与静默截断硬上限，以及深层启发式误报病灶，收敛为清晰、严格分层的 5 层 / 6 阶段写作编排架构：
+WriteHub v9.1.0 在 AST 强约束的 5 层 / 6 阶段架构之上，补齐了中英双语（`zh-CN` / `en-US`）本地化写作指引、清晰的核验边界，以及保守、以证据为前提的诊断流程，始终保留作者最终审定权：
 
 1. **AST 强约束的 5 层 / 6 阶段骨架**：
-   - `L1 writehub/kernel/` — 统一领域契约（`WritingTask`、`Diagnostic`、`StageResult`、`ArtifactBundle`）、14 模块 / 32 槽位声明式注册表与 4 态契约机（`READY` / `DETACHED` / `DEGRADED` / `MISSING_CONTRACT`）、反向推导 `UsedBy` 爆炸半径、库外审计回执与哈希链变更日志、带缓存与对白解析的 `DocumentIR`、增量 CJK Trigram SQLite FTS5 存储、仓库脱敏扫描与 AST 分层守卫。
+   - `L1 writehub/kernel/` — 统一领域契约（`WritingTask`、`Diagnostic`、`StageResult`、`ArtifactBundle`）、14 模块 / 32 槽位声明式注册表与 4 态契约核验（`READY` / `DETACHED` / `DEGRADED` / `MISSING_CONTRACT`）、反向推导 `UsedBy` 影响面、库外审计回执与哈希链变更日志、带缓存与对白解析的 `DocumentIR`、增量 CJK Trigram SQLite FTS5 存储、仓库脱敏扫描与 AST 分层守卫。
    - `L2 writehub/connectors/` — 25 个本地开源引擎适配器（`ThreadPoolExecutor` 并行执行 + 内容哈希缓存、零静默截断）及 8 个可选本机生态桥接（`WebSearchCrawl`、`CollabHub`、`AnchorWheel`、`Ego-Lite`、`CuaDriver`、`Gmail`、`cf`、`NotebookLM`）。
-   - `L3 writehub/stages/` — 6 个完全解耦的生命周期阶段，**阶段间零横向 import**：`intake`（采集与预写）、`knowledge`（知识库与习惯演化）、`truth`（来源边界与事实引文）、`craft`（中文质检润色与对抗审稿）、`longform`（长文叙事与全书 RTM）、`publish`（语义出版与发布遥测）。
-   - `L4 writehub/surfaces/` 与 `public/` — 极薄统一门面 `WriteHubService`、`wh` CLI、环回 HTTP `:5292` 与 `/.well-known/agent-card.json` A2A 卡片、12 个 MCP 工具、统一 LSP（`wh lsp --engine writehub`）、Hooks、TUI，以及支持真正离线模式的 4 阶段工作台（`1. Brief` / `2. Truth` / `3. Craft` / `4. Publish`）。
-2. **修复 10 大深层病灶，坚持诚实事实不造假分**：
-   - **Truth 阶段**：任务要求与证据来源隔离防火墙（区分 `assignment_prompt`、`evidence_text` 与 `exemplar` 样文）、保留限定条件条款并支持中英文涨跌极性与主题对齐的 5 态事实核验、副标题与 LaTeX 友好的 BibTeX/DOI 核验，以及 Retraction Watch + OpenAlex + Crossref 三层实时撤稿检查。
-   - **Craft 阶段**：小说角色对白豁免与软硬门禁分离、完整 6 维 Voice DNA 漂移审计、支持否定语境的敌意审稿、仅报告事实不造魔法分的动态样文校准，以及 FCP 帕累托 + GEPA 迭代改写闭环。
-   - **Longform 与 Publish 阶段**：叙事工艺事实提取与改章传播债务追踪、不截断全书级 `.md/.tex/.typ/.qmd` RTM（断链、包含 DAG、未定义缩写）、语义格式路由器（`pdf`/`docx`/`redline`/`epub`/`slides`/`wechat`/`screenplay`/`card` 并保留旧别名）、人工放行草稿箱与发布后遥测飞轮。
-3. **取消一切人为硬上限，只留真正确性与安全红线**：
-   - 零 PyPI 运行时依赖（`dependencies = []`）、零 GPL/AGPL/EPL/SSPL/BUSL、零非法中点符（`U+00B7`/`U+30FB`）、零静默结果截断，同时完整保留 SSRF / CSRF / ReDoS / 路径沙箱隔离。
+   - `L3 writehub/stages/` — 6 个完全解耦的生命周期阶段，**阶段间零横向 import**：`intake`（采集与预写）、`knowledge`（知识库与习惯演化）、`truth`（来源边界与事实引文）、`craft`（中文审校润色与诊断）、`longform`（长文叙事与全书 RTM）、`publish`（语义出版与反馈记录）。
+   - `L4 writehub/surfaces/` 与 `public/` — 极薄统一门面 `WriteHubService`、`wh` CLI、环回 HTTP `:5292` 与 `/.well-known/agent-card.json` A2A 卡片、12 个 MCP 工具、统一 LSP（`wh lsp --engine writehub`）、Hooks、TUI，以及支持按场景隔离的 4 阶段工作台（`1. Brief` / `2. Truth` / `3. Craft` / `4. Publish`）。
+2. **确定性核验与诚实诊断（绝不绕过作者审定）**：
+   - **Truth 阶段**：任务要求与证据来源隔离防火墙（区分 `assignment_prompt`、`evidence_text` 与 `exemplar` 样文）、保留限定条件条款并支持中英文涨跌极性与主题对齐的确定性 5 态事实核验（仅在显式开启 `--local-llm` 时接入本机环回 LLM 辅助）、副标题与 LaTeX 友好的 BibTeX/DOI 核验，以及 Retraction Watch + OpenAlex + Crossref 三层实时撤稿检查。对于措辞与原文不完全一致但通过确定性检查的 `SUPPORTED` 条目，会标记 `needs_semantic_review: true`，仍需人工语义复核。
+   - **Craft 阶段**：小说角色对白豁免与软硬门禁分离、完整 6 维 Voice DNA 漂移检查、支持否定语境的结构化自查清单、仅报告事实的样文节奏对照、本地化作者自查提示，以及基于证据与不变量门禁的保守 `compare`、`pareto` 与 `gepa` 诊断。
+   - **Longform 与 Publish 阶段**：叙事工艺事实提取与改章传播债务追踪、不截断全书级 `.md/.tex/.typ/.qmd` RTM（断链、包含 DAG、未定义缩写）、语义格式路由器（`pdf`/`docx`/`redline`/`epub`/`slides`/`wechat`/`screenplay`/`card` 并保留旧别名）、人工放行草稿箱与可选发布后反馈记录。外部投稿、发送或平台发布均在本工具之外独立完成。
+3. **零运行时依赖与安全红线**：
+   - 零 PyPI 运行时依赖（`dependencies = []`）、交付物不含受限传染协议、零中点符（`U+00B7`/`U+30FB`）、零静默结果截断，并保留 SSRF / CSRF / ReDoS / 路径沙箱隔离。
 
 ```mermaid
 flowchart LR
@@ -39,10 +39,10 @@ flowchart LR
     L2["L2 writehub/connectors\n25个本地开源引擎(并行+缓存) | 8个本机生态桥接"]
     S1["intake\n采集 / 侦察 / 预写 / 配方"]
     S2["knowledge\n知识库图谱 / 侧边栏改稿同步"]
-    S3["truth\n来源边界 / 5态事实 / 实时撤稿"]
-    S4["craft\n中文审校润色 / 6维声纹 / 编辑部 / GEPA"]
+    S3["truth\n来源边界 / 确定性事实 / 引文"]
+    S4["craft\n中文审校润色 / 6维声纹 / Compare+Pareto+GEPA"]
     S5["longform\n长篇叙事 / 世界账本 / 全书RTM"]
-    S6["publish\n语义路由 / DOCX / EPUB3 / 草稿箱 / 遥测"]
+    S6["publish\n语义路由 / DOCX / EPUB3 / 草稿箱 / 反馈"]
     L4["L4 writehub/surfaces + public/\n门面 | CLI | HTTP :5292 + A2A | 12 MCP | 统一LSP | 4阶段工作台"]
 
     L1 --> L2
@@ -55,9 +55,9 @@ flowchart LR
 
 所有外部引擎与生态桥接均在 [modules.json](modules.json) 中声明（SPDX 与 SHA-256 指纹见 [docs/provenance.json](docs/provenance.json)）。缺失或禁用的提供方会诚实降级并回报 `status: "unavailable"` 或 `DEGRADED`。
 
-| 类别 | 引擎 / 桥接 | 在 WriteHub v9.0 中的职责 |
+| 类别 | 引擎 / 桥接 | 在 WriteHub v9.1.0 中的职责 |
 | --- | --- | --- |
-| **并行质检（含缓存）** | `Harper`、`Vale`（8 大规则包）、`Lychee`、`AutoCorrect`、`rumdl`、`typos` | 并行英文语法与文风、异步断链/锚点检查、中英混排排版、Markdown AST 检查与零误报拼写修复 |
+| **并行质检（含缓存）** | `Harper`、`Vale`（8 大规则包）、`Lychee`、`AutoCorrect`、`rumdl`、`typos` | 并行英文语法与文风、异步断链/锚点检查、中英混排排版、Markdown AST 检查与拼写修复 |
 | **格式转换与出版** | `Weavon`、`Typst`、`Tinymist`、`Typlite`、`Tylax`、`zhconv-rs`、`resvg`、`Ink`、`Marp`、`Wenyan`、`Afterwriting` | 沙箱化万能转换、GB/T 7714 PDF、Typst/LaTeX/MD 互转、SVG 转 PNG 卡片、幻灯片、公众号与剧本 PDF |
 | **采集与本地 GPU** | `MarkItDown`、`Defuddle`、`wsc`、`yt-dlp`、`llama.cpp`、`ffmpeg` | 多源采集、环回本地 LLM（`/v1/chat/completions`）与困惑度、朗读节奏审校、音视频合成 |
 | **可选本机生态桥接** | `WebSearchCrawl`、`CollabHub`、`AnchorWheel`、`Ego-Lite`、`CuaDriver`、`Gmail`、`cf`、`NotebookLM` | 实时任务侦察、跨模型盲审状态、侧边栏改稿自动回流 CIPHER、人工放行草稿箱投递 |
@@ -76,7 +76,7 @@ python -m writehub.cli module doctor --json
 # 2. 并行质检（Harper + Vale 8包 + AutoCorrect + rumdl + typos + Lychee 断链 + SARIF 2.1.0）
 python -m writehub.cli lint --file draft.md --domain technical_doc --links --sarif
 
-# 3. 事实核验与实时学术撤稿检查
+# 3. 确定性事实核验与实时学术撤稿检查
 python -m writehub.cli fact verify --file draft.md --evidence notes.md
 python -m writehub.cli fact cite --file refs.bib --live-cite
 
@@ -90,6 +90,81 @@ python -m writehub.cli publish pdf --file draft.md --out draft.pdf
 # 6. 启动 4 阶段本地工作台 + MCP + A2A 发现端点
 python -m writehub.cli serve --host 127.0.0.1 --port 5292
 ```
+
+## v9.1.0 核心用法（中文）
+
+支持的标准领域配置（`--domain`）包括：`technical_doc`、`academic`、`editorial_wechat`、`launch_marketing`、`ecommerce_ad`、`medical_clinical`、`gov_official`、`legal_patent`、`business_memo`、`fiction_novel`、`screenplay_av` 与 `everyday_bilingual`（同时兼容 `tech_security_report`、`wechat_article`、`ecommerce_listing`、`novel_male`、`newsletter` 等别名，均由现有 `writehub/kernel/profiles.py` 统一解析）。语言参数 `--locale` 支持 `zh-CN` 与 `en-US`（省略时按输入文本与领域自动判定）。
+
+### 1. 预写规划与可选反馈（`intake prewrite`、`telemetry`）
+
+- `intake prewrite`（也可通过 `editorial prewrite` 调用）支持 `--topic`、`--domain`、`--locale`、`--audience`、`--platform`、`--prompt`、`--evidence`、`--target-words`，严格区分写作要求（任务目标）、作者预设语境（受众与平台）和待核验素材（`pending_verification`）。
+- 可选参数 `--feedback-doc-id` 独立于常规大纲参数，且**必须同时显式传入非空 `--platform`**。开启后，预写最多读取该文档与平台对应的最近 **50** 条本地反馈记录，仅生成供改稿后人工试读复测的问题。
+- `telemetry record` 与 `telemetry analyze`（`--doc-id`、`--platform`、`--metrics`、`--comments`）属于**可选、带噪声的粗粒度信号，绝不充当事实证据**。比率字段（`completion_rate` 与 `ctr`）接受 `0` 到 `1` 的小数或带百分号的字符串（例如 `"75%"`，而不是裸数字 `75`，超出范围的裸数字会被拒收并记入 `ignored_invalid_metrics`），汇总均值按有效记录等权平均（`unweighted_record_mean`）计算。
+
+### 2. 综合审计、确定性事实核验与作者自查（`audit`、`editorial reader_check`）
+
+- `audit` 支持 `--file` / `--text`、`--domain`、`--evidence`、`--prompt`、`--audience`、`--locale`、`--platform`、`--bib`、`--oss`、`--links`、`--live-cite`、`--sarif`、`--rdjsonl`、`--strict-review`。
+- **仅列实际执行过的检查**：`executed_checks` 与 `reader_check.machine_checked_scope` 只包含本次真正运行过的项目（`lint`、`fact_verify`、`provenance_boundary`、`cite_check`、`dynamic_rubric`），跳过或已卸载的模块不会出现在列表中。单独调用 `editorial reader_check` 仅返回 `mode: "static_prompts_only"`，不包含 `machine_checked_scope`。
+- **事实核验器为确定性实现**：按主题范围检查数值、单位、比较方向、正反极性与限定条件条款，不制造主观分数。证据中的原始限定条件必须在正文中保留，无法识别或与证据措辞不一致的表述会转交人工复核（通过确定性检查但非原文精确匹配时标记 `needs_semantic_review: true`，无法确定匹配时保守标记为未核验或弃权）。
+
+### 3. 证据门禁对比、帕累托排序与 GEPA（`editorial compare`、`gpu pareto`、`gpu gepa`）
+
+- `editorial compare`（`--file` / `--text`、`--draft-b`、`--evidence`、`--source-text`、`--domain`）与 `gpu pareto`（`--candidates`、`--evidence`、`--source-text`、`--domain`）采用保守的证据与不变量门禁诊断，不做启发式文风投票。其中 `semantic_judge_required: true` 与 `semantic_endorsement: false` 为 `editorial compare` 专用字段，`gpu pareto` 返回 `selection_status` 与 `recommended_index`。
+- 只要存在需要保护的原稿，请传入 `--source-text`。显式 `source_text` 采用严格口径：除确保 frontmatter 与代码块、数学公式等受保护区段保持完好外，只要原稿发生任何改动（哪怕仅改动一个词或限定条件），都需要人工复核（`source_revision_requires_review`）。未提供原稿（省略 `--source-text`）时，与证据原文精确匹配且通过核验的草稿仍可获得诊断性选出结果。
+- **保守诊断选择条件**：在满足上述严格 `source_text` 规则的前提下，诊断性选出要求文本非空、原稿不变量完好、无阻断级内置领域 lint 错误（不门禁审阅/建议项及外部 OSS lint），且所有主张在确定性核验中均为与证据原文精确匹配的 `SUPPORTED`（无 `needs_semantic_review`，无限定条件缺失，无未核验/冲突/弃权主张）。
+- **不确定平局、弃权与 GEPA 候选保留**：缺少证据、truth 模块卸载、双方均未通过核验，或双方均获支撑但仍需人工语义判断时，`compare` 返回 `winner: "tie"`。`pareto` 在缺少证据、truth 卸载、未核验或措辞不一致、前沿存在多个可行候选，或出现两两循环时主动弃权（`recommended_index: null`）。`gpu gepa`（`--file`、`--evidence`、`--domain`、`--rounds`、`--local-llm`）始终以原稿作为严格 `source_text` 评估改写：生成的建议仅作为供作者审阅的候选项，原稿文本在 `best_text` 中保持保留，不会用已改动的改写稿自动替换原稿。常规带核验器运行在未决状态下返回 `preserved_original_uncertain` 且 `recommended_label: null`（不做虚假背书）；原稿触发硬失败时返回 `ok: false`（`all_candidates_failed_gate` 或 `original_failed_no_verified_candidate`）且 `recommended_label: null`，硬失败草稿绝不会被推荐。
+- **独立辅助函数的历史纯数值诊断例外**：CLI 与服务层始终接入确定性事实核验器；仅直接调用独立 Python 函数且 `verify_fn=None` 时，才存在面向历史兼容的纯数值诊断例外——即 `compare_drafts_style_controlled` 面对纯数值证据时的 `bare_numeric_coverage_diagnostic`，以及 `pareto_rank_candidates` 在数值证据且调用方提供 `fact_preservation` 分数时的 `unverified_scored_numeric_diagnostic`（仍要求精确未遮罩证据匹配），二者均不构成语义背书。
+- 以上流程均不取消作者审定，外部平台投稿或发布均与本工具相互独立。
+
+### 中文自然示例
+
+```bash
+# 1. 记录可选的发布后读者反馈（比率请写 0..1 或 "75%"，不要写裸数字 75）
+python -m writehub.cli telemetry record \
+  --doc-id wechat-issue-01 --platform wechat \
+  --metrics '{"completion_rate":"75%","ctr":0.12}' \
+  --comments '["证据呢？我找不到实测来源。"]'
+
+# 2. 生成中文本地化预写大纲，并按需附加历史反馈范围（需显式指定 --platform）
+python -m writehub.cli intake prewrite \
+  --topic "本地文档审校实践" --domain editorial_wechat --locale zh-CN \
+  --audience "一线研发与技术编辑" --platform wechat \
+  --feedback-doc-id wechat-issue-01 \
+  --prompt "交代适用边界与实测口径" \
+  --evidence notes.md --target-words 1500
+
+# 3. 对照实测材料与写作要求执行综合审计
+python -m writehub.cli audit \
+  --file draft.md --domain editorial_wechat --locale zh-CN \
+  --audience "一线研发与技术编辑" --platform wechat \
+  --prompt "交代适用边界与实测口径" --evidence notes.md
+
+# 4. 对比两版改稿，同时用 --source-text 保护原稿 frontmatter 与代码块
+python -m writehub.cli editorial compare \
+  --file draft_a.md --draft-b draft_b.md \
+  --evidence notes.md --source-text orig.md --domain editorial_wechat
+
+# 5. 保守帕累托候选排序或运行 GEPA（未加 --local-llm 时仅做排序不改写）
+python -m writehub.cli gpu pareto \
+  --candidates candidates.json --evidence notes.md --source-text orig.md --domain editorial_wechat
+python -m writehub.cli gpu gepa \
+  --file draft.md --evidence notes.md --domain editorial_wechat --rounds 2
+```
+
+## 在线离线模式与本机服务边界
+
+- **公开静态 / 浏览器离线模式**（GitHub Pages 或未启动本地 `:5292` 时）：可离线使用多场景切换、浏览器 `localStorage` 快照、导出 `.md` 与本地选区差异对比。
+- **本机环回服务（`python -m writehub.cli serve --host 127.0.0.1 --port 5292`）**：用于驱动 25 个本地开源引擎、SQLite 存储、本地知识库检索与图谱、CIPHER 规则、可选反馈记录、`/api/*`、`/mcp` 以及沙箱化 HTML/SVG/PNG/PDF/DOCX/EPUB 预览与导出。涉及本机磁盘读写或外发确认的操作（`bind`、`drift`、`load_retractions`、`wenyan_publish`、模块/槽位/记忆修改）仅限 CLI 与 stdio MCP。
+
+### 本地工作台手工回归检查
+
+无需额外浏览器测试框架，即可手工验证本地工作台的场景隔离与过时预览防护：
+
+1. 启动 `python -m writehub.cli serve --host 127.0.0.1 --port 5292` 并打开 `http://127.0.0.1:5292/`，在场景 A 中填写正文、**1. Brief** 与 **2. Truth** 字段；点击 **+ Scene** 新建场景 B，确认场景 B 的 Brief、Evidence 与 References 均为空白且不带入场景 A 内容。
+2. 切回场景 A，在 **4. Publish** 中点击 **Preview WeChat** 或 **Preview PDF/SVG** 渲染沙箱预览；切换到场景 B（或点击 **+ Scene**）时确认旧预览立即清空隐藏，再切回场景 A 重新预览后修改标题或正文，确认旧预览同样立即失效隐藏。
+3. 在浏览器 DevTools 中对 `/api/publish` 施加网络限速/延迟，于场景 A 发起预览/导出（或在选区差异中点击 **CriticMarkup**），等待期间切换场景（含 A -> B -> A）或修改标题/正文，确认延迟返回的结果不会渲染过时预览、触发过时下载或应用过时差异。
+4. 延迟 `/api/fact` 与 `/api/audit`，在场景 A 发起 **5-State Fact Check** 或 **Full Audit + Provenance**，等待期间修改正文、标题或 **2. Truth** 中的证据 / **1. Brief** 字段（或执行 A -> B -> A 场景切换），确认延迟返回的成功或报错结果均被丢弃，不会覆盖当前诊断面板。
+5. 延迟 `/api/polish` 与 `/api/publish`（`critic_diff`）：在场景 A 发起 **Polish Selection** 后立即点击 **+ Scene** 切到场景 B，确认延迟返回的 `changed: false` 不会在场景 B 显示 `Already Clean` 或弹出过时差异；随后在场景 A 打开选区差异并点击 **CriticMarkup**，等待期间修改标题，确认过时的 CriticMarkup 结果不会出现且过时差异抽屉安全关闭。
 
 ### MCP 接入配置（12 个工具 + SEP-1865 工作台资源）
 
@@ -108,17 +183,25 @@ python -m writehub.cli serve --host 127.0.0.1 --port 5292
 }
 ```
 
-## 工程门禁与安全加固
+## 工程门禁、基准口径与安全加固
 
-每次提交均在 **Ubuntu 与 Windows** 的 **Python 3.10 / 3.12** 矩阵上运行全套门禁：
+每次提交均在 **Ubuntu 与 Windows** 的 **Python 3.10 / 3.12** 矩阵上运行门禁：
 
 ```bash
 python -m writehub.cli arch-audit --strict --json   # 5层AST守卫、零跨阶段导入、零墓碑复活、UI安全
 python -m writehub.cli module verify --json         # 14/14 四态契约核验与库外审计回执
-python -m writehub.cli eval --strict --json         # 1.0000 平均 F1、0.00 正式文体误报、100% 不变量与幂等
+python -m writehub.cli eval --strict --json         # 离线黄金夹具套件（文风、确定性主张、引文与不变量）
+python -m writehub.cli bench --iterations 60 --json # 默认仅测核心 lint 耗时（加 --oss 可附带外部 lint 子进程耗时）
 python -m writehub.cli sanitize . --strict --json   # 零私密路径、零密钥、零受限协议、零中点符
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-- **本地安全加固（`127.0.0.1:5292`）**：环回 `Host`、`Origin`、`Sec-Fetch-Site`、`application/json` CSRF 校验、CSP + `X-Frame-Options: DENY`、`<iframe sandbox="">` 零脚本预览、`/mcp` 与 `/api/*` 等价权限隔离，以及 `weavon`/`lychee`/`resvg`/`inklecate` 沙箱边界防护；详见 [SECURITY.md](SECURITY.md)。
+- **基准口径说明**：`wh bench` 默认仅报告核心 lint 耗时（`measurement_scope: "core_lint_only"`，`use_oss=False`，短文档冷启动/热缓存/未见批次耗时），仅在显式传入 `--oss` 时附加外部 OSS lint 子进程耗时（`core_lint_and_oss_subprocesses`）。
+- **本地安全加固（`127.0.0.1:5292`）**：环回 `Host`、`Origin`、`Sec-Fetch-Site`、`application/json` CSRF 校验、CSP + `X-Frame-Options: DENY`、`<iframe sandbox="">` 零脚本预览、`/mcp` 与 `/api/*` 等价权限隔离，以及 `weavon`/`lychee`/`resvg`/`inklecate` 沙箱边界防护，详见 [SECURITY.md](SECURITY.md)。
 - **重构前归档**：v1-v6 历史版本完整保留在 [`archive/v6-monolith`](https://github.com/mortal7520/write-hub/tree/archive/v6-monolith)。
+
+## 写作工艺参考阅读笔记
+
+- 小说结尾的一个具体细节可以回头改变读者对前文的理解：[中国作家网](https://www.chinawriter.com.cn/n1/2021/0420/c405057-32082736.html)
+- 报道与非虚构写作中单一信源的边界与局限：[新华网](https://www.xinhuanet.com/zgjx/2017-06/13/c_136359609_2.htm)
+- 商业文案中关键限制与资格条件需要放在显著可见位置：[人民网](https://society.people.com.cn/n1/2026/0413/c1008-40699778.html)

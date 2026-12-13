@@ -86,7 +86,15 @@ KB_ACTIONS = ("query", "ingest", "reindex", "lint", "graph", "expand", "anchors"
 GPU_ACTIONS = ("perplexity", "local_llm", "read_aloud", "pareto", "gepa", "av_timeline")
 TELEMETRY_ACTIONS = ("record", "analyze")
 
-_V2_BASELINE_MS = 134.0  # Historical v2 single-doc audit baseline for honest speedup ratio reporting.
+_UNRUN_STATUSES = frozenset({"detached", "module_detached", "skipped", "skipped_no_prompt", "unavailable"})
+
+
+def _check_ran(rep: Optional[Mapping[str, Any]], *, module_id: str = "") -> bool:
+    if not isinstance(rep, Mapping):
+        return False
+    if module_id and not is_module_enabled(module_id):
+        return False
+    return str(rep.get("status") or "").strip().lower() not in _UNRUN_STATUSES
 
 
 class WriteHubService:
@@ -120,6 +128,27 @@ class WriteHubService:
     ) -> Dict[str, Any]:
         ir = parse_document(text or "")
         prof = resolve_profile(domain_id)
+        if not is_module_enabled("stages.craft"):
+            out_det: Dict[str, Any] = {
+                "ok": True,
+                "status": "detached",
+                "profile_id": prof["id"],
+                "domain_id": domain_id,
+                "passed": True,
+                "strict_review": strict_review,
+                "blocking_count": 0,
+                "review_count": 0,
+                "advisory_count": 0,
+                "metrics": dict(ir.metrics),
+                "oss_english": {"skipped": True},
+                "findings": [],
+                "diagnostics": [],
+            }
+            if sarif:
+                out_det["sarif"] = format_diagnostics_sarif([], tool_version=__version__)
+            if rdjsonl:
+                out_det["rdjsonl"] = format_diagnostics_rdjsonl([])
+            return out_det
         cn = lint_cn_and_vertical(text, domain_id, doc_ir=ir, project_dir=project_dir, strict_review=strict_review)
         findings = list(cn.get("findings") or ())
         oss_info: Dict[str, Any] = {"skipped": True}
@@ -146,8 +175,15 @@ class WriteHubService:
         review = sum(1 for f in findings if f.get("severity") == "review_required")
         advisory = sum(1 for f in findings if f.get("severity") == "advisory")
         passed = (blocking == 0 and review == 0) if strict_review else (blocking == 0)
+        cn_ran = is_module_enabled("stages.craft") and str(cn.get("status") or "").strip().lower() not in ("detached", "module_detached")
+        oss_ran = bool(use_oss and oss_info.get("status") == "ok" and oss_info.get("available"))
+        link_ran = bool(link_rep is not None and str(link_rep.get("status") or "").strip().lower() not in _UNRUN_STATUSES)
+        lint_status = "ok" if (cn_ran or oss_ran or link_ran) else (
+            "detached" if str(cn.get("status") or "").strip().lower() in ("detached", "module_detached") else "unavailable"
+        )
         out: Dict[str, Any] = {
             "ok": True,
+            "status": lint_status,
             "profile_id": prof["id"],
             "domain_id": domain_id,
             "passed": passed,
@@ -194,6 +230,9 @@ class WriteHubService:
         use_oss: bool = False,
         strict_review: bool = False,
         project_dir: Optional[Path] = None,
+        audience: str = "",
+        locale: str = "",
+        platform: str = "",
     ) -> Dict[str, Any]:
         ir = parse_document(text or "")
         lint_rep = self.lint(text, domain_id, use_oss=use_oss, check_links=check_links, sarif=sarif, rdjsonl=rdjsonl, strict_review=strict_review, project_dir=project_dir)
@@ -207,9 +246,52 @@ class WriteHubService:
         fact_rep = verify_claims(text, grounded_ev, store=self.store) if grounded_ev else None
         cite_rep = verify_bibliography(bib_text, custom_index=custom_bib_index, verify_live=verify_live_cite, store=self.store) if (bib_text or "").strip() else None
         prof = resolve_profile(domain_id)
-        aigc_rep = audit_aigc_fp_risk(text, doc_ir=ir) if "aigc_fp" in (prof.get("cn_gates") or ()) else None
+        aigc_rep = audit_aigc_fp_risk(text, doc_ir=ir) if ("aigc_fp" in (prof.get("cn_gates") or ()) and is_module_enabled("stages.craft")) else None
         dyn_rep = calibrate_dynamic_rubric(text, exemplars=exemplars, domain_id=domain_id, model_family=model_family) if (exemplars or model_family) else None
-        reader_check = build_reader_check(domain_id, has_evidence=bool(grounded_ev), has_assignment_prompt=bool((assignment_prompt or "").strip()), has_exemplars=bool(exemplars))
+        executed_checks: List[str] = []
+        lint_external_engines: List[str] = []
+        if _check_ran(lint_rep, module_id="stages.craft"):
+            executed_checks.append("lint")
+            oss_block = lint_rep.get("oss_english")
+            if isinstance(oss_block, Mapping) and not oss_block.get("skipped"):
+                for eng_name, eng_rep in (oss_block.get("engines") or {}).items():
+                    eng_st = str(eng_rep.get("status") or "").strip().lower() if isinstance(eng_rep, Mapping) else ""
+                    if isinstance(eng_rep, Mapping) and eng_rep.get("available") and eng_st not in _UNRUN_STATUSES and eng_st not in ("error", "timeout"):
+                        lint_external_engines.append(str(eng_name))
+            link_block = lint_rep.get("link_check")
+            link_st = str(link_block.get("status") or "").strip().lower() if isinstance(link_block, Mapping) else ""
+            if isinstance(link_block, Mapping) and link_block.get("available") and link_st not in _UNRUN_STATUSES and link_st not in ("error", "timeout"):
+                lint_external_engines.append("lychee")
+        if _check_ran(fact_rep, module_id="stages.truth"):
+            executed_checks.append("fact_verify")
+        if _check_ran(prov_rep, module_id="stages.truth"):
+            executed_checks.append("provenance_boundary")
+        cite_entries_count = int(cite_rep.get("entries_count") or 0) if isinstance(cite_rep, Mapping) else 0
+        cite_status = str(cite_rep.get("status") or "").strip().lower() if isinstance(cite_rep, Mapping) else ""
+        if _check_ran(cite_rep, module_id="stages.truth") and cite_status != "no_entries_parsed" and cite_entries_count > 0:
+            executed_checks.append("cite_check")
+        dyn_exemplar_count = int(dyn_rep.get("exemplar_count") or 0) if isinstance(dyn_rep, Mapping) else 0
+        if _check_ran(dyn_rep, module_id="stages.craft") and dyn_exemplar_count > 0:
+            executed_checks.append("dynamic_rubric")
+        strict_ev = bool(prof.get("strict_evidence"))
+        if grounded_ev:
+            evidence_status = "checked" if "fact_verify" in executed_checks else "truth_detached"
+        elif strict_ev:
+            evidence_status = "strict_profile_missing_evidence"
+        else:
+            evidence_status = "not_supplied"
+        reader_check = build_reader_check(
+            domain_id,
+            text=ir.body_text or text,
+            has_evidence=bool(grounded_ev),
+            has_assignment_prompt=bool((assignment_prompt or "").strip()),
+            has_exemplars=dyn_exemplar_count > 0,
+            audience=audience,
+            locale=locale,
+            platform=platform,
+            executed_checks=executed_checks,
+            lint_external_engines=lint_external_engines,
+        )
 
         # Aggregate diagnostics across ALL audit stages (lint, provenance, fact_verify, cite_check) for SARIF/rdjsonl & blocking_count.
         all_findings: List[Dict[str, Any]] = list(lint_rep.get("findings") or ())
@@ -264,6 +346,9 @@ class WriteHubService:
             "passed": passed,
             "domain_id": domain_id,
             "profile_id": prof["id"],
+            "strict_evidence_profile": strict_ev,
+            "evidence_status": evidence_status,
+            "executed_checks": executed_checks,
             "blocking_count": total_blocking,
             "diagnostics": unified_diagnostics,
             "lint": lint_rep,
@@ -303,14 +388,47 @@ class WriteHubService:
         if act == "work_study":
             return extract_work_study_craft(kw.get("exemplars") or (), domain_id=kw.get("domain_id", "everyday_bilingual"))
         if act == "prewrite":
+            raw_fb_doc = kw.get("feedback_doc_id")
+            if raw_fb_doc is not None and not isinstance(raw_fb_doc, str):
+                raise ValueError("feedback_doc_id must be a string.")
+            fb_doc_id = raw_fb_doc.strip() if isinstance(raw_fb_doc, str) else ""
+            raw_plat = kw.get("platform", "")
+            fb_platform = raw_plat.strip() if isinstance(raw_plat, str) else ""
+            reader_feedback: Optional[Dict[str, Any]] = None
+            if fb_doc_id and is_module_enabled("stages.intake"):
+                if not fb_platform:
+                    raise ValueError("feedback_doc_id requires an explicit non-blank platform.")
+                reader_feedback = {
+                    "doc_id": fb_doc_id,
+                    "platform": fb_platform,
+                    "records_count": 0,
+                    "signal_counts": {},
+                }
+                if self.store is None or not is_module_enabled("kernel.store"):
+                    reader_feedback["status"] = "store_disabled"
+                elif not is_module_enabled("stages.publish"):
+                    reader_feedback["status"] = "telemetry_detached"
+                else:
+                    tel = analyze_publish_telemetry(self.store, doc_id=fb_doc_id, platform=fb_platform)
+                    reader_feedback["records_count"] = int(tel.get("records_count") or 0)
+                    reader_feedback["signal_counts"] = {
+                        str(item["signal"]): item.get("count")
+                        for item in (tel.get("top_reader_frictions") or ())
+                        if isinstance(item, Mapping) and item.get("signal")
+                    }
             return build_prewrite_plan(
                 kw.get("topic") or kw.get("text", ""),
                 domain_id=kw.get("domain_id", "everyday_bilingual"),
                 assignment_prompt=kw.get("assignment_prompt", ""),
                 evidence_snippets=kw.get("evidence_snippets") or (),
+                evidence_text=kw.get("evidence_text", ""),
                 recon_summary=kw.get("recon_summary"),
                 target_words=kw.get("target_words"),
                 perspectives=int(kw.get("perspectives", 3)),
+                audience=kw.get("audience", ""),
+                locale=kw.get("locale", ""),
+                platform=kw.get("platform", ""),
+                reader_feedback=reader_feedback,
             )
         if act == "everyday":
             return compose_everyday_blueprint(
@@ -350,6 +468,9 @@ class WriteHubService:
             return audit_summary_disagreement(kw.get("source_text", ""), kw.get("summaries") or ())
         raise ValueError(f"Unknown fact action: {action}")
 
+    def _verify_draft_evidence(self, draft_text: str, evidence_text: str) -> Dict[str, Any]:
+        return verify_claims(draft_text, evidence_text, allow_kb=False, use_local_llm=False)
+
     def editorial(self, action: str, **kw: Any) -> Dict[str, Any]:
         if not is_module_enabled("stages.craft"):
             return {"ok": True, "status": "module_detached", "module": "stages.craft"}
@@ -370,11 +491,29 @@ class WriteHubService:
         if act == "prewrite":
             return self.intake("prewrite", **kw)
         if act == "compare":
-            return compare_drafts_style_controlled(kw.get("draft_a") or kw.get("text", ""), kw.get("draft_b", ""), evidence_text=kw.get("evidence_text", ""))
+            draft_a = kw["draft_a"] if ("draft_a" in kw and kw["draft_a"] is not None) else kw.get("text", "")
+            dom = kw.get("domain_id") or "everyday_bilingual"
+            return compare_drafts_style_controlled(
+                draft_a,
+                kw.get("draft_b", ""),
+                evidence_text=kw.get("evidence_text", ""),
+                source_text=kw.get("source_text", ""),
+                lint_fn=lambda t: self.lint(t, dom, use_oss=False),
+                verify_fn=self._verify_draft_evidence,
+            )
         if act == "dynamic_rubric":
             return calibrate_dynamic_rubric(kw.get("text", ""), exemplars=kw.get("exemplars") or (), domain_id=kw.get("domain_id", "everyday_bilingual"), model_family=kw.get("model_family", ""))
         if act == "reader_check":
-            return build_reader_check(kw.get("domain_id", "everyday_bilingual"), has_evidence=bool(kw.get("evidence_text")), has_assignment_prompt=bool(kw.get("assignment_prompt")), has_exemplars=bool(kw.get("exemplars")))
+            return build_reader_check(
+                kw.get("domain_id", "everyday_bilingual"),
+                text=kw.get("text", ""),
+                has_evidence=bool(kw.get("evidence_text") or kw.get("evidence_snippets")),
+                has_assignment_prompt=bool(kw.get("assignment_prompt")),
+                has_exemplars=bool(kw.get("exemplars")),
+                audience=kw.get("audience", ""),
+                locale=kw.get("locale", ""),
+                platform=kw.get("platform", ""),
+            )
         raise ValueError(f"Unknown editorial action: {action}")
 
     def narrative(self, action: str, **kw: Any) -> Dict[str, Any]:
@@ -489,10 +628,25 @@ class WriteHubService:
             return read_aloud_proof(kw.get("text", ""), out_wav=Path(kw["out_wav"]) if kw.get("out_wav") else None, execute_tts=coerce_bool(kw.get("execute_tts"), False))
         if act == "pareto":
             dom = kw.get("domain_id", "everyday_bilingual")
-            return pareto_rank_candidates(kw.get("candidates") or (), evidence_text=kw.get("evidence_text", ""), reference_voice=kw.get("reference_voice", ""), lint_fn=lambda t: self.lint(t, dom, use_oss=False))
+            return pareto_rank_candidates(
+                kw.get("candidates") or (),
+                evidence_text=kw.get("evidence_text", ""),
+                reference_voice=kw.get("reference_voice", ""),
+                source_text=kw.get("source_text", ""),
+                lint_fn=lambda t: self.lint(t, dom, use_oss=False),
+                verify_fn=self._verify_draft_evidence,
+            )
         if act == "gepa":
             dom = kw.get("domain_id", "everyday_bilingual")
-            return run_gepa_evolution(kw.get("text", ""), evidence_text=kw.get("evidence_text", ""), reference_voice=kw.get("reference_voice", ""), lint_fn=lambda t: self.lint(t, dom, use_oss=False), rounds=int(kw.get("rounds", 2)), use_local_llm=coerce_bool(kw.get("use_local_llm"), False))
+            return run_gepa_evolution(
+                kw.get("text", ""),
+                evidence_text=kw.get("evidence_text", ""),
+                reference_voice=kw.get("reference_voice", ""),
+                lint_fn=lambda t: self.lint(t, dom, use_oss=False),
+                verify_fn=self._verify_draft_evidence,
+                rounds=int(kw.get("rounds", 2)),
+                use_local_llm=coerce_bool(kw.get("use_local_llm"), False),
+            )
         if act == "av_timeline":
             return build_av_timeline(kw.get("text", ""), title=kw.get("title", "Segment"), out_dir=Path(kw["out_dir"]) if kw.get("out_dir") else None, execute_ffmpeg=coerce_bool(kw.get("execute_ffmpeg"), False))
         raise ValueError(f"Unknown gpu action: {action}")
@@ -501,7 +655,7 @@ class WriteHubService:
         return audit_manuscript(root_dir, domain_id=domain_id, lint_fn=lambda txt, dom: self.lint(txt, dom, use_oss=False), max_files=max_files)
 
     def bench(self, iterations: int = 60, *, include_oss: bool = False) -> Dict[str, Any]:
-        """Honest benchmark reporting kernel cold/warm/batch latency vs v2 baseline (134ms) + optional real OSS timing."""
+        """Measure local core lint latency (cold/warm/unseen-batch) plus optional OSS subprocess timing."""
         sample = "# Latency Report\n\nRoot cause was bucket contention at 12,000 QPS. Moving hot keys cut P99 from 48ms to 2.4ms.\n"
         n = max(1, int(iterations))
         # Cold uncached pass (unique text)
@@ -520,20 +674,21 @@ class WriteHubService:
         for i in range(bn):
             self.lint(f"{sample}\nBatch item {i} measured {10 + i}ms.", "tech_security_report", use_oss=False)
         batch_ms = ((time.perf_counter() - t_b0) * 1000.0) / bn
-        warm_speedup = round(_V2_BASELINE_MS / max(0.001, warm_ms), 1)
-        batch_speedup = round(_V2_BASELINE_MS / max(0.001, batch_ms), 1)
 
+        timings_scope: Dict[str, str] = {
+            "cold_ms": "single unseen short doc, core lint (use_oss=False)",
+            "ms_per_doc": f"warm repeated short doc mean over {n} iterations, core lint (use_oss=False)",
+            "batch_unseen_ms_per_doc": f"unseen short doc batch mean over {bn} docs, core lint (use_oss=False)",
+        }
         out: Dict[str, Any] = {
             "ok": True,
             "passed": warm_ms < 10.0,
+            "measurement_scope": "core_lint_and_oss_subprocesses" if include_oss else "core_lint_only",
+            "timings_scope": timings_scope,
             "iterations": n,
-            "v2_baseline_ms": _V2_BASELINE_MS,
             "cold_ms": round(cold_ms, 4),
             "ms_per_doc": round(warm_ms, 4),
             "batch_unseen_ms_per_doc": round(batch_ms, 4),
-            "warm_speedup_vs_v2": warm_speedup,
-            "batch_speedup_vs_v2": batch_speedup,
-            "speed_100x_passed": warm_speedup >= 100.0,
             "total_ms": round(warm_total, 2),
         }
         if include_oss:
@@ -544,6 +699,8 @@ class WriteHubService:
             t_o2 = time.perf_counter()
             out["oss_parallel_cold_ms"] = round((t_o1 - t_o0) * 1000.0, 2)
             out["oss_cached_warm_ms"] = round((t_o2 - t_o1) * 1000.0, 3)
+            timings_scope["oss_parallel_cold_ms"] = "single short doc cold pass with OSS lint subprocesses (use_oss=True)"
+            timings_scope["oss_cached_warm_ms"] = "single short doc warm cached pass with OSS lint (use_oss=True)"
         return out
 
     def doctor(self, *, check_live_http: bool = False, emit_receipt: bool = True) -> Dict[str, Any]:

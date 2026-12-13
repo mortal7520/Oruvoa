@@ -59,7 +59,7 @@ def render_svg_card(
     title: str,
     body: str,
     *,
-    footer: str = "WriteHub v9.0",
+    footer: str = "WriteHub v9.1",
     ratio: str = "3:4",
     accent: str = "#B85A3A",
     out_path: Optional[Path] = None,

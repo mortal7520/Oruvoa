@@ -6,6 +6,7 @@ import math
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from ...kernel.contracts import normalize_evidence_items
 from ...kernel.doc import DocumentIR, parse_document
 from ...kernel.manifest import is_module_enabled
 
@@ -125,22 +126,9 @@ def _split_sentences(text: str) -> List[Tuple[int, int, str]]:
     return out
 
 
-def filter_evidence_only(items: Sequence[Mapping[str, Any] | str]) -> str:
-    """Strictly separate author-grounded evidence from reference exemplars (source_role='exemplar' is NEVER evidence)."""
-    kept: List[str] = []
-    for it in items:
-        if isinstance(it, Mapping):
-            role = str(it.get("source_role") or it.get("role") or "evidence").strip().lower()
-            if role in ("exemplar", "reference_work", "style_sample", "assignment", "prompt"):
-                continue
-            txt = str(it.get("text") or it.get("content") or "").strip()
-            if txt:
-                kept.append(txt)
-        else:
-            s = str(it or "").strip()
-            if s:
-                kept.append(s)
-    return "\n\n".join(kept)
+def filter_evidence_only(items: Sequence[Mapping[str, Any] | str] | Mapping[str, Any] | str | None) -> str:
+    """Strictly separate author-grounded evidence from non-evidence records (only explicit evidence mappings or plain strings)."""
+    return "\n\n".join(normalize_evidence_items(items))
 
 
 def audit_provenance_boundary(

@@ -10,6 +10,9 @@ from ...kernel.doc import parse_document
 from ...kernel.manifest import is_module_enabled
 from ...kernel.profiles import resolve_profile
 
+_BOUNDARY_CUE = ("boundary", re.compile(r"(?:局限|边界|不适用|前提|失败条件|但是|注意|还没测|\b(?:limitation|scope|trade-?off|fails? when|assumes?|however|caveat|not for)\b)", re.I), "Honest scope, caveat, or failure boundary.")
+_PROOF_CUE = ("proof", re.compile(r"(?:\d+(?:\.\d+)?\s*(?:%|ms|s|小时|分钟|元|倍|x)|实测|截图|案例|脚本|记录|访谈|\b(?:tested|verified|measured|case study|primary|document|record)\b)", re.I), "Verifiable record, delivery, or proof anchor.")
+
 _CRAFT_CUES: Dict[str, Sequence[tuple[str, re.Pattern[str], str]]] = {
     "fiction": (
         ("anomaly", re.compile(r"(?:不对劲|反常|却没有|唯独|少了|多出|空着|偏偏|明明|\b(?:except|strangely|missing|out of place)\b)", re.I), "Concrete detail anomaly pulling reader curiosity."),
@@ -18,23 +21,30 @@ _CRAFT_CUES: Dict[str, Sequence[tuple[str, re.Pattern[str], str]]] = {
     ),
     "academic_tech": (
         ("evaluation", re.compile(r"(?:基线|对照|消融|样本|置信区间|实测|延迟|吞吐|\b(?:baseline|ablation|benchmark|p99|latency|throughput|confidence interval|n\s*=)\b)", re.I), "Explicit evaluation methodology and quantitative bounds."),
-        ("boundary", re.compile(r"(?:局限|边界|不适用|前提|失败条件|\b(?:limitation|scope|trade-?off|fails? when|assumes?)\b)", re.I), "Honest scope and failure boundary."),
+        _BOUNDARY_CUE,
         ("mechanism", re.compile(r"(?:根因|机制|因为|导致|\b(?:root cause|mechanism|because|driven by)\b)", re.I), "Causal mechanism rather than correlation."),
     ),
-    "commerce_editorial": (
-        ("stake", re.compile(r"(?:痛点|卡在|浪费|亏|成本|风险|场景|每天|\b(?:cost|bottleneck|risk|pain|waste|instead of)\b)", re.I), "Opens with concrete reader stake/situation."),
-        ("proof", re.compile(r"(?:\d+(?:\.\d+)?\s*(?:%|ms|s|小时|分钟|元|倍|x)|实测|截图|案例|脚本|\b(?:tested|verified|measured|case study)\b)", re.I), "Verifiable delivery/proof anchor."),
-        ("objection", re.compile(r"(?:但是|前提|不适合|注意|还没测|\b(?:however|caveat|not for|if you don't)\b)", re.I), "Preempts buyer/reader skepticism honestly."),
+    "deep_nonfiction": (
+        _PROOF_CUE,
+        ("counter_view", re.compile(r"(?:另一方|反对|反例|不过|争议|质疑|\b(?:counterexample|opposing|critics|on the other hand|disputed)\b)", re.I), "Counterexample or opposing perspective."),
+        _BOUNDARY_CUE,
+    ),
+    "product_copy": (
+        _PROOF_CUE,
+        ("terms", re.compile(r"(?:包含|不含|运费|发货|续费|取消|退改|限制|价格|\b(?:bundle|shipping|renewal|cancel|exit|limit|refund|price)\b)", re.I), "Explicit offer terms, shipping, renewal, or limits."),
+        _BOUNDARY_CUE,
+    ),
+    "everyday": (
+        ("context", re.compile(r"(?:目的|背景|麻烦|确认|同步|回复|截止|\b(?:purpose|context|confirm|update|reply|deadline|follow-?up)\b)", re.I), "Direct purpose, context, or follow-up."),
+        _PROOF_CUE,
+        _BOUNDARY_CUE,
+    ),
+    "business_official": (
+        ("decision", re.compile(r"(?:决策|范围|本期不做|负责人|节点|依据|\b(?:decision|in-?scope|out-?of-?scope|non-?goals?|owner|deadline)\b)", re.I), "Explicit decision scope, non-goals, or ownership."),
+        _PROOF_CUE,
+        _BOUNDARY_CUE,
     ),
 }
-
-
-def _craft_family(profile_id: str) -> str:
-    if profile_id in ("fiction_novel", "screenplay_av"):
-        return "fiction"
-    if profile_id in ("academic", "technical_doc", "medical_clinical", "legal_patent"):
-        return "academic_tech"
-    return "commerce_editorial"
 
 
 def extract_work_study_craft(
@@ -46,8 +56,8 @@ def extract_work_study_craft(
     if not is_module_enabled("stages.intake"):
         return {"ok": True, "status": "detached", "source_role": "exemplar", "exemplar_count": 0, "moves": []}
     prof = resolve_profile(domain_id)
-    fam = _craft_family(prof["id"])
-    cues = _CRAFT_CUES[fam]
+    fam = str(prof["family"])
+    cues = _CRAFT_CUES.get(fam, _CRAFT_CUES["everyday"])
 
     texts = [str(x or "").strip() for x in exemplars if str(x or "").strip()]
     moves: List[Dict[str, Any]] = []
@@ -89,7 +99,7 @@ def extract_work_study_craft(
     return {
         "ok": True,
         "source_role": "exemplar",
-        "evidence_isolation_note": "Exemplars calibrate craft/rhythm only; their facts and numbers NEVER ground author claims.",
+        "evidence_isolation_note": "Exemplars calibrate craft and rhythm only, and their facts and numbers NEVER ground author claims.",
         "profile_id": prof["id"],
         "craft_family": fam,
         "exemplar_count": n,

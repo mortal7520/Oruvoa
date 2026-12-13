@@ -2,7 +2,7 @@
   "schema_version": "9.0",
   "generation": 1,
   "project": "write-hub",
-  "version": "9.0.0",
+  "version": "9.1.0",
   "license": "MIT",
   "architecture": "5-layer-6-lifecycle-stages-converged",
   "hard_caps_policy": "All artificial repo/file LOC, AGENTS.md byte, and silent truncation caps are removed. Only correctness, layering, license, and security guards remain.",

@@ -49,16 +49,192 @@
     });
   }
 
+  function summarizeFact(data) {
+    var d = data || {};
+    var c = d.counts || {};
+    var claims = Array.isArray(d.claims) ? d.claims : [];
+    var hasCounts = Boolean(d.counts && Object.keys(d.counts).length);
+    var supported = hasCounts ? (Number(c.SUPPORTED) || 0) : claims.filter(function (cl) { return cl && cl.verdict === "SUPPORTED"; }).length;
+    var partial = hasCounts ? (Number(c.PARTIALLY_SUPPORTED) || 0) : claims.filter(function (cl) { return cl && cl.verdict === "PARTIALLY_SUPPORTED"; }).length;
+    var contradicted = hasCounts ? (Number(c.CONTRADICTED) || 0) : claims.filter(function (cl) { return cl && cl.verdict === "CONTRADICTED"; }).length;
+    var unverified = hasCounts ? (Number(c.UNVERIFIED) || 0) : claims.filter(function (cl) { return cl && cl.verdict === "UNVERIFIED"; }).length;
+    var abstained = hasCounts ? (Number(c.ABSTAINED) || 0) : claims.filter(function (cl) { return cl && cl.verdict === "ABSTAINED"; }).length;
+    var caveats = Array.isArray(d.caveat_warnings) ? d.caveat_warnings : [];
+    var semanticCount = claims.filter(function (cl) { return Boolean(cl && cl.needs_semantic_review); }).length;
+    var needsSemantic = Boolean(d.needs_semantic_review) || semanticCount > 0;
+    var hasCaveats = caveats.length > 0;
+    var detached = d.status === "detached" || d.status === "module_detached";
+
+    var tone = "ok";
+    var title = "Claims Matched Evidence";
+    if (detached) {
+      tone = "warn";
+      title = "Fact Check Detached";
+    } else if (d.passed === false || contradicted > 0 || unverified > 0) {
+      tone = "err";
+      title = contradicted > 0 ? "Fact Conflicts Found" : "Unverified Claims Found";
+    } else if (partial > 0) {
+      tone = "warn";
+      title = "Partially Supported (Review Required)";
+    } else if (supported === 0) {
+      tone = "warn";
+      title = abstained > 0 ? "All Claims Abstained (Not Checked)" : "No Supported Claims Found";
+    } else if (needsSemantic && hasCaveats) {
+      tone = "warn";
+      title = "Needs Semantic Review & Caveat Gaps";
+    } else if (hasCaveats) {
+      tone = "warn";
+      title = "Caveat Gaps Detected (Review Required)";
+    } else if (needsSemantic) {
+      tone = "warn";
+      title = "Deterministic Match Only (Needs Semantic Review)";
+    } else if (abstained > 0) {
+      tone = "ok";
+      title = "Supported Claims Matched (" + abstained + " Abstained)";
+    }
+
+    var lines = [];
+    if (detached) {
+      lines.push("stages.truth is detached. Supplied material remains pending verification.");
+    } else {
+      lines.push(
+        "SUPPORTED: " + supported +
+        " | PARTIAL: " + partial +
+        " | CONTRADICTED: " + contradicted +
+        " | UNVERIFIED: " + unverified +
+        " | ABSTAINED: " + abstained
+      );
+      if (needsSemantic) {
+        lines.push(
+          semanticCount > 0
+            ? ("Needs semantic review: " + semanticCount + " claim(s) matched deterministic checks only (wording differs from evidence).")
+            : "Needs semantic review: deterministic match only (wording differs from evidence)."
+        );
+      }
+      if (hasCaveats) {
+        lines.push(
+          "Caveat gaps (" + caveats.length + "): " + caveats.map(function (w) {
+            return "L" + (w.line || 0) + " missing '" + (w.missing_caveat || "") + "'" + (w.card_id ? " (" + w.card_id + ")" : "");
+          }).join(" | ")
+        );
+      }
+    }
+
+    return {
+      tone: tone,
+      title: title,
+      summary: lines.join("\n"),
+      needsSemantic: needsSemantic,
+      semanticCount: semanticCount,
+      caveats: caveats
+    };
+  }
+
   function renderFact(host, data, onJumpLine) {
     clear(host);
-    var c = data.counts || {};
-    var sum = "SUPPORTED: " + (c.SUPPORTED || 0) + " | PARTIAL: " + (c.PARTIALLY_SUPPORTED || 0) + " | CONTRADICTED: " + (c.CONTRADICTED || 0) + " | UNVERIFIED: " + (c.UNVERIFIED || 0) + " | ABSTAINED: " + (c.ABSTAINED || 0);
-    host.appendChild(makeCard(data.passed ? "ok" : "err", data.passed ? "Claims Verified" : "Fact Conflicts Found", sum));
-    (data.claims || []).forEach(function (cl) {
-      var tone = cl.verdict === "SUPPORTED" ? "ok" : (cl.verdict === "CONTRADICTED" ? "err" : "warn");
-      var ev = cl.evidence_quote ? ("\nEvidence (L" + (cl.evidence_line || 0) + "): " + cl.evidence_quote) : "";
-      host.appendChild(makeCard(tone, cl.verdict + " (L" + cl.line + ")", cl.claim + "\n" + cl.reason + ev, null, (cl.line && onJumpLine) ? function () { onJumpLine(cl.line); } : null));
+    var d = data || {};
+    var info = summarizeFact(d);
+    host.appendChild(makeCard(info.tone, info.title, info.summary));
+    var caveats = info.caveats || [];
+    var matchedCaveats = {};
+    (d.claims || []).forEach(function (cl) {
+      var rowCaveats = [];
+      caveats.forEach(function (w, idx) {
+        var lineMatch = Number(w.line) === Number(cl.line);
+        var cardMatch = !w.card_id || !cl.evidence_card_id || w.card_id === cl.evidence_card_id;
+        if (lineMatch && cardMatch) {
+          rowCaveats.push(w);
+          matchedCaveats[idx] = true;
+        }
+      });
+      var rowNeedsSem = Boolean(cl.needs_semantic_review);
+      var hasRowCav = rowCaveats.length > 0;
+      var tone = "warn";
+      var label = String(cl.verdict || "UNKNOWN");
+      if (cl.verdict === "CONTRADICTED") {
+        tone = "err";
+        label = "CONTRADICTED";
+      } else if (cl.verdict === "UNVERIFIED") {
+        tone = "err";
+        label = "UNVERIFIED - No Matching Evidence";
+      } else if (cl.verdict === "PARTIALLY_SUPPORTED") {
+        tone = "warn";
+        label = "PARTIALLY SUPPORTED - Review Required";
+      } else if (cl.verdict === "ABSTAINED") {
+        tone = "warn";
+        label = "ABSTAINED - Not Checked";
+      } else if (cl.verdict === "SUPPORTED") {
+        if (rowNeedsSem && hasRowCav) {
+          tone = "warn";
+          label = "SUPPORTED - Needs Semantic Review & Caveat Gap";
+        } else if (hasRowCav) {
+          tone = "warn";
+          label = "SUPPORTED - Caveat Gap";
+        } else if (rowNeedsSem) {
+          tone = "warn";
+          label = "SUPPORTED - Needs Semantic Review";
+        } else {
+          tone = "ok";
+          label = "SUPPORTED";
+        }
+      }
+      var parts = [cl.claim || ""];
+      if (cl.reason) parts.push(cl.reason);
+      if (rowNeedsSem) parts.push("Status: Deterministic match only (wording differs, needs semantic review).");
+      if (hasRowCav) {
+        parts.push("Caveat gap: missing " + rowCaveats.map(function (w) { return "'" + (w.missing_caveat || "") + "'"; }).join(", "));
+      }
+      if (cl.evidence_quote) {
+        parts.push("Evidence (L" + (cl.evidence_line || 0) + "): " + cl.evidence_quote);
+      }
+      host.appendChild(makeCard(tone, label + " (L" + (cl.line || 0) + ")", parts.join("\n"), null, (cl.line && onJumpLine) ? function () { onJumpLine(cl.line); } : null));
     });
+    caveats.forEach(function (w, idx) {
+      if (!matchedCaveats[idx]) {
+        host.appendChild(makeCard("warn", "Caveat Gap (L" + (w.line || 0) + ")", "Missing caveat '" + (w.missing_caveat || "") + "'" + (w.card_id ? " from " + w.card_id : "") + ".", null, (w.line && onJumpLine) ? function () { onJumpLine(w.line); } : null));
+      }
+    });
+  }
+
+  function renderReaderCheck(host, data, opts) {
+    var o = opts || {};
+    if (!o.append) clear(host);
+    var d = data || {};
+    var pid = d.profile_id || o.domainId || "everyday_bilingual";
+    var loc = d.locale || "";
+    var scope = Array.isArray(d.machine_checked_scope) ? d.machine_checked_scope : [];
+    var isAuditAttached = d.mode === "audit_attached_prompts" || scope.length > 0;
+    var strictEv = o.strictEvidenceProfile !== undefined ? Boolean(o.strictEvidenceProfile) : Boolean(d.strict_evidence_profile);
+
+    if (strictEv && !o.hasEvidence && !o.append) {
+      host.appendChild(makeCard(
+        "warn",
+        "Strict Evidence Hint (" + pid + ")",
+        "This profile expects grounded source material. Paste source material in 2. Truth (pending verification) and run Full Audit or 5-State Fact Check."
+      ));
+    }
+
+    if (scope.length) {
+      host.appendChild(makeCard("", "Completed Automated Checks (" + scope.length + ")", scope.map(function (s) { return "- " + s; }).join("\n")));
+    }
+
+    var lines = [];
+    if (!isAuditAttached && o.hasEvidence) {
+      lines.push("Supplied material: pending verification (not checked by Reader Check).");
+    }
+    var qs = Array.isArray(d.questions_for_author) ? d.questions_for_author : [];
+    if (qs.length) {
+      if (lines.length) lines.push("");
+      qs.forEach(function (q, i) { lines.push((i + 1) + ". " + q); });
+    }
+    if (d.boundary_note) {
+      if (lines.length) lines.push("");
+      lines.push(d.boundary_note);
+    }
+
+    var title = (isAuditAttached ? "Reader Prompts - Self-Check Only (" : "Reader Prompts - Static Self-Check Only (") +
+      pid + (loc ? " | " + loc : "") + ")";
+    host.appendChild(makeCard("", title, lines.join("\n")));
   }
 
   function renderCite(host, data) {
@@ -79,7 +255,7 @@
     var oss = data.oss_engines || {};
     var eco = data.ecosystem || {};
     var ecoTxt = eco.total ? (" | Ecosystem: " + (eco.ready_count || 0) + "/" + eco.total) : "";
-    host.appendChild(makeCard(data.ok ? "ok" : "warn", "WriteHub v" + (data.version || "9.0.0"), "OSS Ready: " + (oss.ready_count || 0) + "/" + (oss.total || 0) + ecoTxt));
+    host.appendChild(makeCard(data.ok ? "ok" : "warn", "WriteHub v" + (data.version || "9.1.0"), "OSS Ready: " + (oss.ready_count || 0) + "/" + (oss.total || 0) + ecoTxt));
     var engines = oss.engines || {};
     Object.keys(engines).forEach(function (k) {
       var e = engines[k];
@@ -143,5 +319,5 @@
     });
   }
 
-  global.WHPanels = { clear: clear, makeCard: makeCard, renderLint: renderLint, renderFact: renderFact, renderCite: renderCite, renderDoctor: renderDoctor, renderKB: renderKB, renderPreview: renderPreview, renderCipherRules: renderCipherRules };
+  global.WHPanels = { clear: clear, makeCard: makeCard, renderLint: renderLint, summarizeFact: summarizeFact, renderFact: renderFact, renderReaderCheck: renderReaderCheck, renderCite: renderCite, renderDoctor: renderDoctor, renderKB: renderKB, renderPreview: renderPreview, renderCipherRules: renderCipherRules };
 })(window);

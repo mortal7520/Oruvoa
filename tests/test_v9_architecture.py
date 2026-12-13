@@ -323,7 +323,7 @@ class TestV9ArchitectureAndFixes(unittest.TestCase):
             card = json.loads(r.read().decode("utf-8"))
             self.assertEqual(r.status, 200)
             self.assertEqual(card["name"], "write-hub")
-            self.assertEqual(card["version"], "9.0.0")
+            self.assertEqual(card["version"], "9.1.0")
             c.close()
         finally:
             srv.shutdown()
