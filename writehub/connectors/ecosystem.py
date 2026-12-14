@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -182,19 +183,94 @@ def _parse_search_output(raw: str) -> List[Dict[str, str]]:
     return out
 
 
+def _wsc_read_result(request_url: str, raw: str) -> Optional[Dict[str, Any]]:
+    """Consume the WSC page contract; a digest checks bytes, not the truth of a claim."""
+    try:
+        page = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(page, dict):
+        return None
+    markdown = page.get("markdown")
+    status = page.get("status")
+    if (
+        not isinstance(markdown, str) or not markdown.strip()
+        or type(status) is not int or not 200 <= status < 400 or page.get("error")
+    ):
+        return None
+    result: Dict[str, Any] = {"ok": True, "status": "ok", "engine": "wsc", "url": request_url,
+                              "text": markdown, "evidence_status": "unavailable"}
+    evidence = page.get("evidence")
+    if evidence is None:
+        return result
+    result["evidence_status"] = "invalid"
+    if not isinstance(evidence, dict) or type(evidence.get("schema_version")) is not int or evidence["schema_version"] != 1:
+        return result
+    source_url, engine = page.get("url"), page.get("engine")
+    if (
+        not isinstance(source_url, str) or any(c.isspace() for c in source_url)
+        or not isinstance(engine, str) or not engine
+    ):
+        return result
+    try:
+        source = urllib.parse.urlsplit(source_url)
+        if source.scheme not in ("http", "https") or not source.hostname or source.username is not None or source.password is not None:
+            return result
+    except ValueError:
+        return result
+    # The URL is provenance only; never fetch the URL supplied in the response here.
+    archive = page.get("body_sha") or None
+    if archive is not None and not isinstance(archive, str):
+        return result
+    if (
+        evidence.get("url") != source_url or evidence.get("engine") != engine
+        or evidence.get("status") != status or evidence.get("body_sha") != archive
+    ):
+        return result
+    try:
+        digest = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError:
+        return result
+    if evidence.get("markdown_sha256") != digest:
+        result["evidence_status"] = "digest_mismatch"
+        return result
+    result["evidence_status"] = "digest_verified"
+    result["evidence"] = {"schema_version": 1, "url": source_url, "status": status,
+                          "engine": engine, "body_sha": archive, "markdown_sha256": digest}
+    return result
+
+
 def fetch_url_wsc(url: str, *, timeout_sec: float = 25.0) -> Dict[str, Any]:
-    """Fetch clean Markdown for an external URL via local WebSearchCrawl (`wsc read` / `crawl fetch`)."""
+    """Fetch Markdown and, when supported, verify its WebSearchCrawl provenance envelope."""
     if not is_module_enabled("connectors.ecosystem") or get_slot_provider("web_search_crawl") == "disabled":
-        return {"ok": False, "status": "detached", "text": ""}
+        return {"ok": False, "status": "detached", "text": "", "evidence_status": "unavailable"}
     u = _validate_public_http_url(url)
-    for bin_name, args in (("wsc", ["read", u]), ("crawl", ["fetch", u, "--format", "markdown"])):
+    exe = find_binary("wsc")
+    legacy_wsc = False
+    if exe:
+        res = run_subprocess([exe, "read", u, "--json"], timeout_sec=timeout_sec)
+        if res["status"] == "ok":
+            structured = _wsc_read_result(u, res.get("stdout") or "")
+            if structured is not None:
+                return structured
+        else:
+            err = str(res.get("stderr") or "").lower()
+            legacy_wsc = "--json" in err and any(
+                label in err for label in ("unrecognized arguments", "unknown flag", "unknown option")
+            )
+    fallbacks = [("crawl", ["fetch", u, "--format", "markdown"])]
+    if legacy_wsc:
+        fallbacks.insert(0, ("wsc", ["read", u]))
+    for bin_name, args in fallbacks:
         exe = find_binary(bin_name)
         if not exe:
             continue
         res = run_subprocess([exe, *args], timeout_sec=timeout_sec)
         if res["status"] == "ok" and res["stdout"].strip():
-            return {"ok": True, "status": "ok", "engine": bin_name, "url": u, "text": res["stdout"].strip()}
-    return {"ok": False, "status": "unavailable", "engine": "none", "url": u, "text": ""}
+            return {"ok": True, "status": "ok", "engine": bin_name, "url": u,
+                    "text": res["stdout"].strip(), "evidence_status": "unavailable"}
+    return {"ok": False, "status": "unavailable", "engine": "none", "url": u,
+            "text": "", "evidence_status": "unavailable"}
 
 
 def request_collab_status(*, server_url: str = "", timeout_sec: float = 1.0) -> Dict[str, Any]:

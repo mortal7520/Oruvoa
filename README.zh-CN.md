@@ -62,6 +62,8 @@ flowchart LR
 | **采集与本地 GPU** | `MarkItDown`、`Defuddle`、`wsc`、`yt-dlp`、`llama.cpp`、`ffmpeg` | 多源采集、环回本地 LLM（`/v1/chat/completions`）与困惑度、朗读节奏审校、音视频合成 |
 | **可选本机生态桥接** | `WebSearchCrawl`、`CollabHub`、`AnchorWheel`、`Ego-Lite`、`CuaDriver`、`Gmail`、`cf`、`NotebookLM` | 实时任务侦察、跨模型盲审状态、侧边栏改稿自动回流 CIPHER、人工放行草稿箱投递 |
 
+实时侦察通过 `live_captures` 保留请求地址；WebSearchCrawl 提供有效的 v1 回执时，还保留实际抓取地址、引擎、可选归档引用和原样 Markdown 的 SHA-256。`digest_verified` 仅说明正文与指纹一致，不证明内容真实。侦察来源始终是**写作范例**，不自动作为事实证据；旧版提供方仍可返回无回执的正文。
+
 ## 快速开始
 
 仅需 **Python 3.10+**，无需安装任何 pip 运行时依赖。
