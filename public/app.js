@@ -24,35 +24,147 @@
   var cipherDrawer = $("cipherDrawer");
   var diffDrawer = $("diffDrawer");
 
-  function loadScenes() {
-    try {
-      var saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || localStorage.getItem("writehub_v8_scenes") || "[]");
-      if (Array.isArray(saved) && saved.length) {
-        state.scenes = saved;
-        state.activeId = saved[0].id;
-      }
-      var snaps = JSON.parse(localStorage.getItem(SNAP_KEY) || "{}");
-      if (snaps && typeof snaps === "object") state.snapshots = snaps;
-    } catch (_e) { /* ignore storage errors */ }
-    if (!state.scenes.length) {
-      state.scenes = [{ id: "sc-1", title: "Chapter 1 / Draft", text: "" }];
-      state.activeId = "sc-1";
+  // v8/v9 remain a read-only baseline. Each write publishes ONE new immutable
+  // scene + snapshot revision, then retires ONLY the exact version we edited.
+  // Racing tabs can therefore create siblings, but cannot overwrite each other.
+  var REV_PREFIX = "writehub_v10_scene:";
+  var bases = new Map();
+  var unsaved = new Set();
+  var conflicts = new Set();
+  var storageNotice;
+
+  function revisionId() {
+    return Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+  }
+
+  function scenePrefix(id) {
+    return REV_PREFIX + encodeURIComponent(id) + ":";
+  }
+
+  function notice(message) {
+    if (!storageNotice) {
+      storageNotice = document.createElement("div");
+      storageNotice.className = "card warn";
+      storageNotice.setAttribute("role", "alert");
+      $("leftRail").prepend(storageNotice);
     }
+    storageNotice.textContent = unsaved.size
+      ? "Local save failed. Export unsaved drafts as Markdown before closing or reloading."
+      : message;
+  }
+
+  function revisionKeys(prefix) {
+    var keys = [];
+    for (var i = 0; i < localStorage.length; i++) {
+      var key = localStorage.key(i);
+      if (key && key.startsWith(prefix)) keys.push(key);
+    }
+    return keys;
+  }
+
+  function validScene(s) {
+    return s && typeof s.id === "string" && s.id && !(s.id in Object.prototype)
+      && typeof s.title === "string" && typeof s.text === "string";
+  }
+
+  function validSnapshots(list) {
+    return Array.isArray(list) && list.every(function (snap) { return snap && typeof snap.text === "string"; });
+  }
+
+  function loadScenes() {
+    var rows = new Map();
+    var heads = [];
+    var unreadable = false;
+    try {
+      var legacy = JSON.parse(localStorage.getItem(STORAGE_KEY) || localStorage.getItem("writehub_v8_scenes") || "[]");
+      if (!Array.isArray(legacy)) throw new Error("Invalid scenes");
+      legacy.forEach(function (scene, order) {
+        if (validScene(scene)) rows.set(scene.id, { scene: scene, order: order, snapshots: [] });
+        else unreadable = true;
+      });
+      var snapshots = JSON.parse(localStorage.getItem(SNAP_KEY) || "{}");
+      rows.forEach(function (row, id) {
+        if (snapshots && validSnapshots(snapshots[id])) row.snapshots = snapshots[id];
+        else if (!snapshots || snapshots[id] !== undefined) unreadable = true;
+      });
+    } catch (_e) { unreadable = true; }
+    // Treat an untouched first draft like a loaded scene, not a pending edit.
+    if (!rows.size) rows.set("sc-1", {
+      scene: { id: "sc-1", title: "Chapter 1 / Draft", text: "" }, order: 0, snapshots: []
+    });
+    try {
+      revisionKeys(REV_PREFIX).forEach(function (key) {
+        try {
+          var row = JSON.parse(localStorage.getItem(key));
+          if (!row || !validScene(row.scene) || !key.startsWith(scenePrefix(row.scene.id))
+              || !validSnapshots(row.snapshots) || !Number.isFinite(row.order)) throw new Error("Invalid revision");
+          heads.push({ key: key, row: row });
+        } catch (_e) { unreadable = true; }
+      });
+    } catch (_e) { unreadable = true; }
+    heads.sort(function (a, b) { return a.row.order - b.row.order || a.key.localeCompare(b.key); });
+    heads.forEach(function (head) {
+      var row = head.row;
+      var id = row.scene.id;
+      if (bases.has(id)) {
+        // A sibling gets a separate editor identity. On its first edit it
+        // forks into an independent scene without touching the other branch.
+        id = "copy-" + head.key.slice(head.key.lastIndexOf(":") + 1);
+        row.scene.id = id;
+        conflicts.add(id);
+      }
+      rows.set(id, row);
+      bases.set(id, { key: head.key });
+    });
+    rows.forEach(function (row, id) {
+      state.scenes.push(row.scene);
+      state.snapshots[id] = row.snapshots;
+      bases.set(id, { key: (bases.get(id) || {}).key, order: row.order, data: JSON.stringify(row) });
+    });
+    state.activeId = state.scenes[0].id;
+    if (unreadable) notice("Some local records could not be read. Originals were left intact.");
+    else if (conflicts.size) notice("Concurrent edits recovered. Compare the Conflict copies in Scenes.");
   }
 
   function saveScenes() {
-    var cur = state.scenes.find(function (s) { return s.id === state.activeId; });
-    if (cur) { cur.title = titleInput.value; cur.text = editor.value; }
+    var id = state.activeId;
+    var cur = state.scenes.find(function (s) { return s.id === id; });
+    if (!cur) return;
+    cur.title = titleInput.value;
+    cur.text = editor.value;
+    var base = bases.get(id) || { order: Date.now() };
+    var data = JSON.stringify({ scene: cur, order: base.order, snapshots: state.snapshots[id] || [] });
+    if (data === base.data) {
+      if (unsaved.delete(id)) notice("Last saved version restored.");
+      return;
+    }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.scenes));
-      localStorage.setItem(SNAP_KEY, JSON.stringify(state.snapshots));
-    } catch (_e) {
-      if (resultsHost && window.WHPanels && !state.quotaWarned) {
-        state.quotaWarned = true;
-        resultsHost.insertBefore(window.WHPanels.makeCard("warn", "Local Storage Quota Full", "Browser localStorage quota reached. Export Markdown (.md) or trim old snapshots to avoid losing edits."), resultsHost.firstChild);
+      var prefix = scenePrefix(id);
+      var stale = base.key ? !localStorage.getItem(base.key) : revisionKeys(prefix).length > 0;
+      var key = prefix + revisionId();
+      localStorage.setItem(key, data);
+      bases.set(id, { key: key, order: base.order, data: data });
+      var recovered = unsaved.delete(id);
+      if (stale) notice("Concurrent edits kept separately. Reload to compare both drafts.");
+      else if (recovered) notice("Local save recovered.");
+      if (base.key) {
+        try { localStorage.removeItem(base.key); }
+        catch (_e) { notice("Draft saved. An earlier revision may also appear after reload."); }
       }
+    } catch (_e) {
+      unsaved.add(id);
+      notice("");
     }
   }
+
+  window.addEventListener("storage", function (event) {
+    if (event.key && event.newValue && event.key.startsWith(scenePrefix(state.activeId))) {
+      notice("Another tab saved this scene. Your edits will stay separate. Reload to compare.");
+    }
+  });
+  window.addEventListener("beforeunload", function (event) {
+    if (unsaved.size) { event.preventDefault(); event.returnValue = true; }
+  });
 
   function jumpToLine(lineNum) {
     var ln = Math.max(1, Number(lineNum) || 1);
@@ -201,7 +313,7 @@
       var li = document.createElement("li");
       li.className = "scene-item" + (s.id === state.activeId ? " active" : "");
       var sp = document.createElement("span");
-      sp.textContent = s.title || "Untitled";
+      sp.textContent = (conflicts.has(s.id) ? "Conflict: " : "") + (s.title || "Untitled");
       var cnt = document.createElement("span");
       cnt.className = "muted";
       cnt.textContent = String((s.text || "").length);
@@ -782,13 +894,12 @@
     btn.addEventListener("click", function () { handlePublish(btn.getAttribute("data-pub")); });
   });
   $("addSceneBtn").addEventListener("click", function () {
-    var id = "sc-" + Date.now() + "-" + (state.scenes.length + 1);
+    var id = "sc-" + revisionId();
     state.scenes.push({ id: id, title: "Scene " + (state.scenes.length + 1), text: "" });
     switchScene(id);
     saveScenes();
   });
   $("saveSnapBtn").addEventListener("click", function () {
-    saveScenes();
     var list = state.snapshots[state.activeId] || [];
     var now = new Date();
     var lbl = now.toTimeString().slice(0, 8);

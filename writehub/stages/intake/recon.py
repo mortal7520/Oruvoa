@@ -119,7 +119,7 @@ def run_task_recon(
 ) -> Dict[str, Any]:
     """Task-time live reconnaissance: search comparable high-performing works via WebSearchCrawl & extract dynamic craft signals."""
     if not is_module_enabled("stages.intake"):
-        return {"ok": True, "status": "detached", "source_role": "exemplar", "results": []}
+        return {"ok": True, "status": "detached", "source_role": "exemplar", "results": [], "live_captures": []}
     t = (topic or "").strip()
     if not t and not exemplars:
         raise ValueError("Provide a topic or at least one exemplar for recon.")
@@ -127,6 +127,7 @@ def run_task_recon(
     prof = resolve_profile(domain_id)
     live_results: List[Dict[str, str]] = []
     fetched_texts: List[str] = list(exemplars)
+    live_captures: List[Dict[str, Any]] = []
     search_status = "offline_exemplars_only"
 
     if allow_live and t:
@@ -139,6 +140,14 @@ def run_task_recon(
                 fr = fetch_url_wsc(url)
                 if fr.get("ok") and fr.get("text"):
                     fetched_texts.append(str(fr["text"]))
+                    capture: Dict[str, Any] = {
+                        "requested_url": url,
+                        "source_role": "exemplar",
+                        "evidence_status": fr.get("evidence_status", "unavailable"),
+                    }
+                    if fr.get("evidence_status") == "digest_verified" and fr.get("evidence"):
+                        capture["evidence"] = fr["evidence"]
+                    live_captures.append(capture)
 
     work_study = extract_work_study_craft(fetched_texts, domain_id=domain_id)
     return {
@@ -149,6 +158,7 @@ def run_task_recon(
         "profile_id": prof["id"],
         "live_search_status": search_status,
         "live_results": live_results,
+        "live_captures": live_captures,
         "fetched_exemplars_count": len(fetched_texts),
         "work_study": work_study,
     }

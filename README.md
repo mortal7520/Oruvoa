@@ -62,6 +62,8 @@ All external engines and sibling bridges are declared in [modules.json](modules.
 | **Capture & Local GPU** | `MarkItDown`, `Defuddle`, `wsc`, `yt-dlp`, `llama.cpp`, `ffmpeg` | Multi-source capture, loopback local-LLM (`/v1/chat/completions`) and perplexity, read-aloud proofing, AV muxing |
 | **Optional Sibling Bridges** | `WebSearchCrawl`, `CollabHub`, `AnchorWheel`, `Ego-Lite`, `CuaDriver`, `Gmail`, `cf`, `NotebookLM` | Live task recon, cross-family review status, sidebar edit diff -> CIPHER auto-learning, human-gated draftbox CLIs |
 
+Live recon returns `live_captures` with the requested URL and, when WebSearchCrawl supplies a valid v1 receipt, the fetched URL, engine, optional archive reference, and SHA-256 of the exact Markdown. `digest_verified` checks text integrity, not factual accuracy: sources fetched by recon remain **exemplars**, never author evidence. Older providers can still supply text without a receipt.
+
 ## Quick Start
 
 Requires **Python 3.10+** only (zero pip dependencies).
