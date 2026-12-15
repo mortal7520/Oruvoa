@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import html
+import itertools
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -23,6 +24,8 @@ _DEATH_RE = re.compile(r"(?:已死|死了|身亡|断气|毙命|咽气|\b(?:died|
 _REVIVE_RE = re.compile(r"(?:复活|重生|回忆|梦中|flashback|resurrected|dreamed|recalled)", re.I)
 _DESTROY_RE = re.compile(r"(?:碎裂|粉碎|毁掉|摔碎|烧毁|\b(?:destroyed|shattered|burned)\b)", re.I)
 _SCENE_HEAD_RE = re.compile(r"^(?:INT\.|EXT\.|INT\./EXT\.|I/E\.|内景|外景|\.)\s*.+", re.I)
+_FOUNTAIN_SCENE_PREFIX_RE = re.compile(r"^(?:INT\.?/EXT|INT|EXT|EST|I/E)(?:\.|\s)", re.I)
+_FOUNTAIN_META_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]*:(?:\s|$)")
 _TRANS_RE = re.compile(r"^(?:FADE IN:|FADE OUT\.|CUT TO:|SMASH CUT TO:|DISSOLVE TO:|切至[：:]|>.*)$")
 _CHAR_CUE_RE = re.compile(r"^(?:[A-Z][A-Z0-9 _'.-]{1,36}(?:\s*\([^)]+\))?|@.+)$")
 
@@ -163,6 +166,35 @@ def build_rolling_arc_plan(current_chapter: int, *, arc_length: int = 12, active
     }
 
 
+def _is_ordinary_char_cue(text: str) -> bool:
+    return bool(
+        not _SCENE_HEAD_RE.match(text)
+        and not _TRANS_RE.match(text)
+        and not text.startswith("@")
+        and _CHAR_CUE_RE.match(text)
+        and not text.endswith((".", "!", "?"))
+    )
+
+
+def _encode_action_line(line: str, *, force_leading_ws: bool = False) -> str:
+    st = line.strip()
+    if not st:
+        return ""
+    if (
+        (force_leading_ws and line[0].isspace())
+        or _SCENE_HEAD_RE.match(st)
+        or _FOUNTAIN_SCENE_PREFIX_RE.match(st)
+        or _TRANS_RE.match(st)
+        or (st.startswith("@") and st != "@")
+        or st.startswith(("!", "#", "=", "~", "[[", "/*"))
+        or st.endswith(":")
+        or _FOUNTAIN_META_RE.match(st)
+        or _is_ordinary_char_cue(st)
+    ):
+        return f"!{line}"
+    return line
+
+
 def parse_fountain(text: str) -> List[Dict[str, str]]:
     elems: List[Dict[str, str]] = []
     in_dial = False
@@ -177,7 +209,12 @@ def parse_fountain(text: str) -> List[Dict[str, str]]:
         elif _TRANS_RE.match(st):
             in_dial = False
             elems.append({"type": "Transition", "text": st.lstrip(">").strip()})
-        elif not in_dial and _CHAR_CUE_RE.match(st) and not st.endswith((".", "!", "?")):
+        elif (
+            not in_dial
+            and _CHAR_CUE_RE.match(st)
+            and (st.startswith("@") or not st.endswith((".", "!", "?")))
+            and st.lstrip("@").strip()
+        ):
             in_dial = True
             elems.append({"type": "Character", "text": st.lstrip("@").strip()})
         elif in_dial and st.startswith("(") and st.endswith(")"):
@@ -185,7 +222,7 @@ def parse_fountain(text: str) -> List[Dict[str, str]]:
         elif in_dial:
             elems.append({"type": "Dialogue", "text": st})
         else:
-            elems.append({"type": "Action", "text": st})
+            elems.append({"type": "Action", "text": st[1:] if st.startswith("!") and len(st) > 1 else st})
     return elems
 
 
@@ -217,9 +254,21 @@ def fdx_to_fountain(fdx_xml: str) -> Dict[str, Any]:
     paras = content.findall("Paragraph")
     for p in paras:
         pt = p.attrib.get("Type", "Action")
-        txt = "".join(t.text or "" for t in p.findall("Text")).strip()
-        if not txt:
+        raw_txt = "".join(t.text or "" for t in p.findall("Text"))
+        if not raw_txt.strip():
             continue
+        if pt == "Action":
+            lines = itertools.dropwhile(lambda ln: not ln.strip(), raw_txt.rstrip().splitlines())
+            txt = "\n".join(
+                _encode_action_line(line, force_leading_ws=(idx == 0))
+                for idx, line in enumerate(lines)
+            )
+        else:
+            txt = raw_txt.strip()
+            if pt == "Character" and not txt.startswith("@") and (
+                not _is_ordinary_char_cue(txt) or not txt.isupper()
+            ):
+                txt = f"@{txt}"
         out.append(f"\n> {txt}\n" if pt == "Transition" else (f"\n{txt}\n" if pt in ("Scene Heading", "Action") else (f"\n{txt}" if pt == "Character" else txt)))
     return {"ok": True, "element_count": len(paras), "fountain_text": re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"}
 

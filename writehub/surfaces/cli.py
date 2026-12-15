@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
+import stat
 import sys
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .. import __version__
 from ..connectors.convert_oss import spawn_tinymist_lsp
@@ -26,6 +28,9 @@ from .facade import (
     PUBLISH_FORMATS,
     TELEMETRY_ACTIONS,
     WriteHubService,
+    _is_seq_list,
+    _require_int,
+    _validate_term_list,
 )
 from .hooks import build_hud, emit_hook_cli
 from .http_server import serve_http
@@ -68,6 +73,209 @@ def _read_or_text(raw: Optional[str]) -> str:
     return s
 
 
+_CANON_NARRATIVE_ACTIONS = ("pov_firewall", "propagation_debts")
+_CANON_CHAPTER_FILE_RE = re.compile(r"^ch([+-]?\d+)\.txt$", re.ASCII)
+_CANON_LITERAL_NOTE = "Literal matches only; not semantic proof."
+
+
+def _require_positive_int(value: Any, path: str) -> int:
+    num = _require_int(value, path)
+    if num < 1:
+        raise ValueError(f"{path} must be a positive integer.")
+    return num
+
+
+def _load_canon_chapters(canon_path: Path) -> Dict[int, str]:
+    chapters_dir = canon_path.parent / "chapters"
+    if chapters_dir.is_symlink():
+        raise ValueError("Sibling chapters directory must not be a symlink.")
+    if not chapters_dir.is_dir():
+        raise ValueError(f"Sibling chapters directory not found: {chapters_dir}")
+    by_num: Dict[int, Path] = {}
+    for entry in sorted(chapters_dir.iterdir(), key=lambda p: p.name):
+        m = _CANON_CHAPTER_FILE_RE.fullmatch(entry.name)
+        if not m:
+            continue
+        raw_num = m.group(1)
+        if not raw_num.isdigit() or int(raw_num) < 1:
+            raise ValueError(f"Chapter file number must be a positive integer: {entry.name}")
+        num = int(raw_num)
+        try:
+            st = entry.lstat()
+        except OSError as exc:
+            raise ValueError(f"Cannot inspect chapter file {entry.name}: {exc}") from exc
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Chapter file must be a regular file and not a symlink: {entry.name}")
+        if num in by_num:
+            raise ValueError(f"Duplicate chapter number {num}: {by_num[num].name} and {entry.name}")
+        by_num[num] = entry
+    if not by_num:
+        raise ValueError(f"No chapter files (ch01.txt, ...) found in {chapters_dir}")
+    nums = sorted(by_num)
+    for expected, actual in enumerate(nums, 1):
+        if actual != expected:
+            raise ValueError(f"Chapter numbers must be contiguous starting at 1; first missing: {expected}")
+    texts: Dict[int, str] = {}
+    for num in nums:
+        fp = by_num[num]
+        txt = fp.read_text(encoding="utf-8-sig")
+        if not txt.strip():
+            raise ValueError(f"Chapter {num} ({fp.name}) must not be empty.")
+        texts[num] = txt
+    return texts
+
+
+def _validate_canon_known_by(canon: Mapping[str, Any]) -> List[List[str]]:
+    if "knowledge_ledger" not in canon:
+        return []
+    ledger = canon["knowledge_ledger"]
+    if not _is_seq_list(ledger):
+        raise ValueError("knowledge_ledger must be a list of objects.")
+    known_by_list: List[List[str]] = []
+    for idx, rec in enumerate(ledger):
+        prefix = f"knowledge_ledger[{idx}]"
+        if not isinstance(rec, Mapping):
+            raise ValueError(f"{prefix} must be an object.")
+        if "known_by" not in rec:
+            raise ValueError(f"{prefix}.known_by is required.")
+        known_by_list.append(_validate_term_list(rec["known_by"], f"{prefix}.known_by", require_non_empty=False))
+    return known_by_list
+
+
+def _map_canon_pov_inputs(
+    canon: Mapping[str, Any],
+    chapter_num: int,
+    validated_known_by: Optional[Sequence[List[str]]] = None,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    if "pov_by_chapter" not in canon or not isinstance(canon["pov_by_chapter"], Mapping):
+        raise ValueError("pov_by_chapter must be an object mapping chapter numbers to POV characters.")
+    pov_map: Dict[str, str] = {}
+    for k, v in canon["pov_by_chapter"].items():
+        if not isinstance(k, str) or not k.isascii() or not k.isdigit() or int(k) < 1 or str(int(k)) != k:
+            raise ValueError("pov_by_chapter keys must be canonical positive integer strings.")
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError(f"pov_by_chapter[{k!r}] must be a non-empty string.")
+        pov_map[k] = v.strip()
+    ch_key = str(chapter_num)
+    if ch_key not in pov_map:
+        raise ValueError(f"pov_by_chapter is missing chapter {chapter_num}.")
+    if "knowledge_ledger" not in canon or not _is_seq_list(canon["knowledge_ledger"]) or not canon["knowledge_ledger"]:
+        raise ValueError("knowledge_ledger must be a non-empty list of objects.")
+    known_by_list = _validate_canon_known_by(canon) if validated_known_by is None else validated_known_by
+    secrets: List[Dict[str, Any]] = []
+    for idx, rec in enumerate(canon["knowledge_ledger"]):
+        prefix = f"knowledge_ledger[{idx}]"
+        if not isinstance(rec, Mapping) or not rec:
+            raise ValueError(f"{prefix} must be a non-empty object.")
+        if "fact_id" not in rec or not isinstance(rec["fact_id"], str) or not rec["fact_id"].strip():
+            raise ValueError(f"{prefix}.fact_id must be a non-empty string.")
+        if "forbidden_premature_leak_patterns" not in rec:
+            raise ValueError(f"{prefix}.forbidden_premature_leak_patterns is required.")
+        terms = _validate_term_list(
+            rec["forbidden_premature_leak_patterns"],
+            f"{prefix}.forbidden_premature_leak_patterns",
+            require_non_empty=True,
+        )
+        if "reveal_floor_unit" not in rec:
+            raise ValueError(f"{prefix}.reveal_floor_unit is required.")
+        reveal_ch = _require_positive_int(rec["reveal_floor_unit"], f"{prefix}.reveal_floor_unit")
+        item: Dict[str, Any] = {
+            "id": rec["fact_id"],
+            "terms": terms,
+            "known_by": known_by_list[idx],
+            "revealed_in_chapter": reveal_ch,
+        }
+        if "visibility" in rec:
+            item["visibility"] = rec["visibility"]
+        secrets.append(item)
+    return pov_map[ch_key], secrets
+
+
+def _map_canon_props(canon: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    if "props" not in canon:
+        raise ValueError("props is required for propagation_debts.")
+    raw_props = canon["props"]
+    if not _is_seq_list(raw_props):
+        raise ValueError("props must be a list of objects.")
+    rules: List[Dict[str, Any]] = []
+    for idx, rec in enumerate(raw_props):
+        prefix = f"props[{idx}]"
+        if not isinstance(rec, Mapping) or not rec:
+            raise ValueError(f"{prefix} must be a non-empty object.")
+        if "prop_id" not in rec or not isinstance(rec["prop_id"], str) or not rec["prop_id"].strip():
+            raise ValueError(f"{prefix}.prop_id must be a non-empty string.")
+        if "forbidden_materials" not in rec:
+            raise ValueError(f"{prefix}.forbidden_materials is required.")
+        terms = _validate_term_list(rec["forbidden_materials"], f"{prefix}.forbidden_materials", require_non_empty=True)
+        if "changed_at_chapter" not in rec:
+            raise ValueError(f"{prefix}.changed_at_chapter is required.")
+        changed_at = _require_positive_int(rec["changed_at_chapter"], f"{prefix}.changed_at_chapter")
+        rule: Dict[str, Any] = {
+            "rule_id": rec["prop_id"],
+            "superseded_terms": terms,
+            "changed_at_chapter": changed_at,
+        }
+        if "reason" in rec:
+            if not isinstance(rec["reason"], str):
+                raise ValueError(f"{prefix}.reason must be a string.")
+            rule["reason"] = rec["reason"]
+        rules.append(rule)
+    return rules
+
+
+def _run_narrative_canon(a: argparse.Namespace, svc: WriteHubService) -> Dict[str, Any]:
+    if a.action not in _CANON_NARRATIVE_ACTIONS:
+        raise ValueError("--canon-file is only supported for narrative actions 'pov_firewall' and 'propagation_debts'.")
+    mixed = [
+        flag for flag, used in (
+            ("--text", a.text is not None),
+            ("--file", a.file is not None),
+            ("--pov", bool(a.pov)),
+            ("--secrets", bool(a.secrets)),
+            ("--rule-changes", bool(a.rule_changes)),
+            ("--before", bool(a.before)),
+        )
+        if used
+    ]
+    if mixed:
+        raise ValueError(f"--canon-file cannot be combined with: {', '.join(mixed)}.")
+    chapter_num = _require_positive_int(a.chapter, "--chapter")
+    canon_raw = str(a.canon_file).strip()
+    if not canon_raw:
+        raise ValueError("--canon-file must be a non-empty file path.")
+    canon_path = Path(canon_raw)
+    if not canon_path.is_file():
+        raise ValueError(f"Canon file not found: {canon_path}")
+    try:
+        canon = json.loads(canon_path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid canon JSON: {exc.msg} (line {exc.lineno}, col {exc.colno}).") from exc
+    if not isinstance(canon, Mapping):
+        raise ValueError("Canon JSON root must be an object.")
+    known_by_list = _validate_canon_known_by(canon)
+    chapter_texts = _load_canon_chapters(canon_path)
+    if a.action == "pov_firewall":
+        if chapter_num not in chapter_texts:
+            raise ValueError(
+                f"Chapter {chapter_num} not found in sibling chapters directory (available: 1..{len(chapter_texts)})."
+            )
+        pov_character, secrets = _map_canon_pov_inputs(canon, chapter_num, known_by_list)
+        res = svc.narrative(
+            "pov_firewall",
+            text=chapter_texts[chapter_num],
+            pov_character=pov_character,
+            chapter_num=chapter_num,
+            secrets=secrets,
+        )
+    else:
+        rule_changes = _map_canon_props(canon)
+        chapters = [chapter_texts[i] for i in range(1, len(chapter_texts) + 1)]
+        res = svc.narrative("propagation_debts", chapters=chapters, rule_changes=rule_changes)
+    out = dict(res)
+    out["note"] = _CANON_LITERAL_NOTE
+    return out
+
+
 def _emit(payload: Any, as_json: bool = True) -> None:
     if as_json or isinstance(payload, (dict, list)):
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -93,6 +301,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("fact"); p.add_argument("action", choices=list(FACT_ACTIONS)); _add_io(p); p.add_argument("--evidence", default=""); p.add_argument("--prompt", default=""); p.add_argument("--base-dir", default="."); p.add_argument("--live-cite", action="store_true"); p.add_argument("--local-llm", action="store_true"); p.add_argument("--csv-path", default=""); p.add_argument("--bindings", default=""); p.add_argument("--summaries", default="")
     p = sub.add_parser("editorial"); p.add_argument("action", choices=list(EDITORIAL_ACTIONS)); _add_io(p); p.add_argument("--topic", default=""); p.add_argument("--playbook", default="amazon_prfaq"); p.add_argument("--persona", default="reviewer2"); p.add_argument("--target-words", type=int, default=None); p.add_argument("--draft-b", default=""); p.add_argument("--evidence", default=""); p.add_argument("--source-text", default=None); p.add_argument("--prompt", default=""); p.add_argument("--audience", default=""); p.add_argument("--locale", choices=list(SUPPORTED_LOCALES), default=None); p.add_argument("--platform", default=""); p.add_argument("--feedback-doc-id", default=""); p.add_argument("--exemplar", action="append", default=[]); p.add_argument("--model-family", default=""); p.add_argument("--nodes", default=""); p.add_argument("--edges", default=""); p.add_argument("--iterations", type=int, default=8); p.add_argument("--local-llm", action="store_true")
     p = sub.add_parser("narrative"); p.add_argument("action", choices=list(NARRATIVE_ACTIONS)); _add_io(p); p.add_argument("--platform", default="qidian"); p.add_argument("--chapter", type=int, default=1); p.add_argument("--name", default="Character"); p.add_argument("--pov", default=""); p.add_argument("--before", default=""); p.add_argument("--secrets", default=""); p.add_argument("--rule-changes", default="")
+    p.add_argument("--canon-file", default=None, help="Opt-in canon JSON file for pov_firewall/propagation_debts; reads regular chNN.txt files from its sibling chapters/ directory.")
     p = sub.add_parser("capture"); p.add_argument("source"); p.add_argument("--kind", default="auto"); p.add_argument("--title", default=""); p.add_argument("--kb-dir", default=""); p.add_argument("--live", action="store_true"); p.add_argument("--json", action="store_true", default=True)
     p = sub.add_parser("kb"); p.add_argument("action", choices=list(KB_ACTIONS)); p.add_argument("--query", default=""); p.add_argument("--title", default=""); p.add_argument("--text", default=""); p.add_argument("--file", "-f", default=None); p.add_argument("--kb-dir", default=""); p.add_argument("--repo-dir", default=""); p.add_argument("--rel-path", action="append", default=[]); p.add_argument("--use-qmd", action="store_true"); p.add_argument("--stale-days", type=int, default=90); p.add_argument("--json", action="store_true", default=True)
     p = sub.add_parser("publish"); p.add_argument("format", choices=list(PUBLISH_FORMATS)); _add_io(p); p.add_argument("--title", default="Document"); p.add_argument("--out", default=""); p.add_argument("--out-png", default=""); p.add_argument("--markdown-file", default=""); p.add_argument("--theme", default="default"); p.add_argument("--template", default=""); p.add_argument("--style", default="memo"); p.add_argument("--variant", default="zh-TW"); p.add_argument("--revised", default=None); p.add_argument("--bib", default=""); p.add_argument("--bib-style", default="gb-7714-2015-numeric"); p.add_argument("--data-json", default=""); p.add_argument("--from-fmt", default=""); p.add_argument("--to-fmt", default=""); p.add_argument("--slide-fmt", default="html"); p.add_argument("--use-weavon", action="store_true"); p.add_argument("--confirm-draftbox", action="store_true"); p.add_argument("--reject", action="store_true")
@@ -224,6 +433,9 @@ def _dispatch_cli(a: argparse.Namespace, svc: WriteHubService) -> int:
         res = svc.editorial(a.action, topic=a.topic or txt, text=txt, draft_a=txt, draft_b=_read_or_text(a.draft_b), evidence_text=_read_or_text(a.evidence), source_text=_read_or_text(a.source_text), assignment_prompt=_read_or_text(a.prompt), domain_id=a.domain, audience=a.audience, locale=a.locale or "", platform=a.platform, feedback_doc_id=a.feedback_doc_id, exemplars=[_read_or_text(x) for x in a.exemplar], model_family=a.model_family, playbook=a.playbook, persona=a.persona, nodes=nodes, edges=edges, iterations=a.iterations, target_words=a.target_words, use_local_llm=a.local_llm)
         _emit(res); return 0 if res.get("passed", res.get("ok")) else 1
     if a.cmd == "narrative":
+        if a.canon_file is not None:
+            res = _run_narrative_canon(a, svc)
+            _emit(res); return 0 if res.get("passed", res.get("ok")) else 1
         txt = "" if (a.action in ("arc_plan", "char_card") and a.text is None and not a.file) else _read_text(a.text, a.file)
         chs = [c.strip() for c in txt.split("\n---\n") if c.strip()]
         rchanges = _load_json_arg(a.rule_changes) if a.rule_changes else ()
