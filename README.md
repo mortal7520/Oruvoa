@@ -112,6 +112,11 @@ Supported canonical profile domains: `technical_doc`, `academic`, `editorial_wec
 - `intake prewrite` (or `editorial prewrite`) accepts `--topic`, `--domain`, `--locale`, `--audience`, `--platform`, `--prompt`, `--evidence`, and `--target-words`. It keeps the assignment goal, author brief, and writer-supplied evidence (`pending_verification`) strictly separated.
 - Optional `--feedback-doc-id` is a separate prewrite flag and **requires an explicit non-blank `--platform`**. When provided, prewrite reads up to **50** recent local telemetry records for that `doc_id` and `platform` pair to append human retest questions only.
 - `telemetry record` and `telemetry analyze` (`--doc-id`, `--platform`, `--metrics`, `--comments`) are strictly **opt-in, noisy, and never treated as evidence**. Rate metrics (`completion_rate` and `ctr`) accept decimals in `[0, 1]` or explicit percent strings such as `"75%"` (not bare `75`, which is rejected into `ignored_invalid_metrics`), and averages are reported as unweighted record means (`unweighted_record_mean`).
+- `intake prewrite` does **not** support `--title`, `--genre`, `--style`, `--word-count`, or `--language`. Use `--topic`, `--prompt`, `--target-words`, and `--locale` instead. Unknown `--domain` values such as `article` fall back to `everyday_bilingual`. For fiction, `fiction_novel` resolves to `profile_id=fiction_novel` and `profile_family=fiction` (the aliases `novel` and `fiction` also work in this change, while older `9.1.0` releases should use canonical `fiction_novel`):
+
+```bash
+python -m writehub.cli intake prewrite --domain fiction_novel --locale zh-CN --platform 起点 --topic 雨夜来客 --json
+```
 
 ### 2. Audit, Deterministic Fact Checks & Reader Check (`audit`, `editorial reader_check`)
 

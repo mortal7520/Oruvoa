@@ -82,6 +82,7 @@ INTAKE_ACTIONS = ("capture", "recon", "work_study", "prewrite", "everyday", "rec
 FACT_ACTIONS = ("verify", "provenance", "cite", "load_retractions", "bind", "drift", "disagreement")
 EDITORIAL_ACTIONS = ("playbook", "de_spin", "dfquad", "hostile", "eq_slop", "prewrite", "compare", "dynamic_rubric", "reader_check")
 NARRATIVE_ACTIONS = ("golden3", "lorebook", "world_state", "craft_facts", "propagation_debts", "char_card", "ink", "pov_firewall", "arc_plan", "fountain_to_fdx", "fdx_to_fountain", "revision_pages")
+NARRATIVE_SECRET_VISIBILITIES = ("always", "detected", "exclude_when_detected", "never")
 KB_ACTIONS = ("query", "ingest", "reindex", "lint", "graph", "expand", "anchors", "bundle", "drift", "sync_anchor_wheel")
 GPU_ACTIONS = ("perplexity", "local_llm", "read_aloud", "pareto", "gepa", "av_timeline")
 TELEMETRY_ACTIONS = ("record", "analyze")
@@ -95,6 +96,85 @@ def _check_ran(rep: Optional[Mapping[str, Any]], *, module_id: str = "") -> bool
     if module_id and not is_module_enabled(module_id):
         return False
     return str(rep.get("status") or "").strip().lower() not in _UNRUN_STATUSES
+
+
+def _is_seq_list(value: Any) -> bool:
+    return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
+
+
+def _require_int(value: Any, path: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{path} must be an integer.")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    raise ValueError(f"{path} must be an integer.")
+
+
+def _validate_term_list(value: Any, path: str, *, require_non_empty: bool) -> List[str]:
+    if not _is_seq_list(value) or (require_non_empty and not value):
+        kind = "non-empty list" if require_non_empty else "list"
+        raise ValueError(f"{path} must be a {kind} of strings.")
+    out: List[str] = []
+    for idx, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{path}[{idx}] must be a non-empty string.")
+        out.append(item)
+    return out
+
+
+def _validate_narrative_records(
+    raw: Any,
+    *,
+    field: str,
+    terms_key: str,
+    chapter_key: str,
+    str_keys: Sequence[str],
+    require_non_empty: bool = False,
+    allow_known_by: bool = False,
+    enum_keys: Optional[Mapping[str, Sequence[str]]] = None,
+) -> List[Mapping[str, Any]]:
+    if not _is_seq_list(raw) or (require_non_empty and not raw):
+        kind = "non-empty list" if require_non_empty else "list"
+        raise ValueError(f"{field} must be a {kind} of objects.")
+    records: List[Mapping[str, Any]] = []
+    for idx, rec in enumerate(raw):
+        prefix = f"{field}[{idx}]"
+        if not isinstance(rec, Mapping):
+            raise ValueError(f"{prefix} must be an object.")
+        if not rec:
+            raise ValueError(f"{prefix} must be a non-empty object.")
+        if terms_key not in rec:
+            raise ValueError(f"{prefix}.{terms_key} is required.")
+        _validate_term_list(rec[terms_key], f"{prefix}.{terms_key}", require_non_empty=True)
+        if allow_known_by and "known_by" in rec:
+            _validate_term_list(rec["known_by"], f"{prefix}.known_by", require_non_empty=False)
+        if chapter_key in rec:
+            _require_int(rec[chapter_key], f"{prefix}.{chapter_key}")
+        for sk in str_keys:
+            if sk in rec and not isinstance(rec[sk], str):
+                raise ValueError(f"{prefix}.{sk} must be a string.")
+        if enum_keys:
+            for ek, allowed in enum_keys.items():
+                if ek in rec and rec[ek] not in allowed:
+                    raise ValueError(f"{prefix}.{ek} must be one of: {', '.join(allowed)}.")
+        records.append(rec)
+    return records
+
+
+def _validate_narrative_chapters(raw: Any) -> Sequence[str] | Mapping[str, str]:
+    if isinstance(raw, Mapping):
+        for k, v in raw.items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                raise ValueError("chapters mapping must have string keys and values.")
+        return raw
+    if not _is_seq_list(raw):
+        raise ValueError("chapters must be a list of strings.")
+    for idx, ch in enumerate(raw):
+        if not isinstance(ch, str):
+            raise ValueError(f"chapters[{idx}] must be a string.")
+    return raw
 
 
 class WriteHubService:
@@ -541,16 +621,39 @@ class WriteHubService:
         if act == "craft_facts":
             return audit_narrative_craft_facts(kw.get("chapters") or ())
         if act == "propagation_debts":
-            return collect_propagation_debts(kw.get("chapters") or (), kw.get("rule_changes") or ())
+            chapters = _validate_narrative_chapters(kw["chapters"] if "chapters" in kw else ())
+            rule_changes = _validate_narrative_records(
+                kw["rule_changes"] if "rule_changes" in kw else (),
+                field="rule_changes",
+                terms_key="superseded_terms",
+                chapter_key="changed_at_chapter",
+                str_keys=("reason", "rule_id"),
+                require_non_empty=False,
+            )
+            return collect_propagation_debts(chapters, rule_changes)
         if act == "char_card":
             return export_character_card_v3(kw.get("name", "Character"), description=kw.get("description", ""), personality=kw.get("personality", ""), scenario=kw.get("scenario", ""), lorebook_entries=kw.get("lorebook_entries") or (), tags=kw.get("tags") or ())
         if act == "ink":
             return compile_ink(kw.get("text", ""), out_json=Path(kw["out_json"]) if kw.get("out_json") else None)
         if act == "pov_firewall":
-            secrets = kw.get("secrets") or ()
-            if not secrets:
-                raise ValueError("pov_firewall requires non-empty secrets.")
-            return check_pov_firewall(kw.get("text", ""), pov_character=kw.get("pov_character", ""), chapter_num=int(kw.get("chapter_num", 1)), secrets=secrets)
+            secrets = _validate_narrative_records(
+                kw.get("secrets"),
+                field="secrets",
+                terms_key="terms",
+                chapter_key="revealed_in_chapter",
+                str_keys=("id", "title", "visibility"),
+                require_non_empty=True,
+                allow_known_by=True,
+                enum_keys={"visibility": NARRATIVE_SECRET_VISIBILITIES},
+            )
+            if "pov_character" in kw:
+                pov_character = kw["pov_character"]
+                if not isinstance(pov_character, str):
+                    raise ValueError("pov_character must be a string.")
+            else:
+                pov_character = ""
+            chapter_num = _require_int(kw["chapter_num"], "chapter_num") if "chapter_num" in kw else 1
+            return check_pov_firewall(kw.get("text", ""), pov_character=pov_character, chapter_num=chapter_num, secrets=secrets)
         if act == "arc_plan":
             ch = kw.get("current_chapter") if kw.get("current_chapter") is not None else kw.get("chapter_num", 1)
             return build_rolling_arc_plan(int(ch), arc_length=int(kw.get("arc_length", 12)), active_threads=kw.get("active_threads") or ())
@@ -738,6 +841,7 @@ __all__ = [
     "INTAKE_ACTIONS",
     "KB_ACTIONS",
     "NARRATIVE_ACTIONS",
+    "NARRATIVE_SECRET_VISIBILITIES",
     "PUBLISH_FORMATS",
     "SEMANTIC_FORMATS",
     "TELEMETRY_ACTIONS",

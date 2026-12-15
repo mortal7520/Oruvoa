@@ -112,6 +112,11 @@ python -m writehub.cli audit --file "draft.md" --evidence "notes.md" --domain bu
 - `intake prewrite`（也可通过 `editorial prewrite` 调用）支持 `--topic`、`--domain`、`--locale`、`--audience`、`--platform`、`--prompt`、`--evidence`、`--target-words`，严格区分写作要求（任务目标）、作者预设语境（受众与平台）和待核验素材（`pending_verification`）。
 - 可选参数 `--feedback-doc-id` 独立于常规大纲参数，且**必须同时显式传入非空 `--platform`**。开启后，预写最多读取该文档与平台对应的最近 **50** 条本地反馈记录，仅生成供改稿后人工试读复测的问题。
 - `telemetry record` 与 `telemetry analyze`（`--doc-id`、`--platform`、`--metrics`、`--comments`）属于**可选、带噪声的粗粒度信号，绝不充当事实证据**。比率字段（`completion_rate` 与 `ctr`）接受 `0` 到 `1` 的小数或带百分号的字符串（例如 `"75%"`，而不是裸数字 `75`，超出范围的裸数字会被拒收并记入 `ignored_invalid_metrics`），汇总均值按有效记录等权平均（`unweighted_record_mean`）计算。
+- `intake prewrite` **不支持** `--title`、`--genre`、`--style`、`--word-count`、`--language`，请改用 `--topic`、`--prompt`、`--target-words` 与 `--locale`。未登记的 `--domain`（例如 `article`）会回退到 `everyday_bilingual`。小说场景使用 `fiction_novel` 时解析为 `profile_id=fiction_novel` 与 `profile_family=fiction`（本变更同时支持 `novel` 与 `fiction` 别名，旧版 `9.1.0` 请使用标准值 `fiction_novel`）：
+
+```bash
+python -m writehub.cli intake prewrite --domain fiction_novel --locale zh-CN --platform 起点 --topic 雨夜来客 --json
+```
 
 ### 2. 综合审计、确定性事实核验与作者自查（`audit`、`editorial reader_check`）
 
