@@ -176,6 +176,8 @@ DOMAIN_ALIASES: Dict[str, str] = {
     "legal_contract": "legal_patent",
     "general_prose_biz": "business_memo",
     "prd_spec": "business_memo",
+    "novel": "fiction_novel",
+    "fiction": "fiction_novel",
     "novel_male": "fiction_novel",
     "novel_female": "fiction_novel",
     "screenplay": "screenplay_av",

@@ -91,6 +91,18 @@ python -m writehub.cli publish pdf --file draft.md --out draft.pdf
 python -m writehub.cli serve --host 127.0.0.1 --port 5292
 ```
 
+### Windows 多行输入
+
+在 Windows 上，多行草稿请通过 UTF-8 文件传入 `--file`，多行 `--evidence` 与 `--prompt` 请传入已存在的短本地 UTF-8 文件路径。这种用法可直接配合 `wh.cmd` 使用，无需更换启动器，也同样适用于 `python -m writehub.cli` 以及 wheel 安装生成的原生 `wh.exe` / `write-hub.exe`。
+
+不要通过 `wh.cmd` 这类批处理包装脚本内联传入多行 `--text`、`--evidence` 或 `--prompt`，即使使用子进程参数列表也是如此。这些批处理参数中只要有任何一个包含内联换行，就可能静默丢弃第一行之后的内容并吞掉后续参数，甚至连 `--file` 也会被丢弃，最终返回零条主张且退出码仍为 `0`。若确实需要内联传入多行参数，请直接调用 `python -m writehub.cli` 或 wheel 安装生成的 `wh.exe` / `write-hub.exe`。
+
+```powershell
+python -m writehub.cli audit --file "draft.md" --evidence "notes.md" --domain business_memo --locale zh-CN --json
+```
+
+省略 `--file` 与 `--text` 时，也可以通过重定向 UTF-8 标准输入（`stdin`）传入正文。请确保输入端与 Python 双方均显式使用 UTF-8，不要依赖 Windows 默认 Shell 编码。
+
 ## v9.1.0 核心用法（中文）
 
 支持的标准领域配置（`--domain`）包括：`technical_doc`、`academic`、`editorial_wechat`、`launch_marketing`、`ecommerce_ad`、`medical_clinical`、`gov_official`、`legal_patent`、`business_memo`、`fiction_novel`、`screenplay_av` 与 `everyday_bilingual`（同时兼容 `tech_security_report`、`wechat_article`、`ecommerce_listing`、`novel_male`、`newsletter` 等别名，均由现有 `writehub/kernel/profiles.py` 统一解析）。语言参数 `--locale` 支持 `zh-CN` 与 `en-US`（省略时按输入文本与领域自动判定）。
@@ -98,11 +110,19 @@ python -m writehub.cli serve --host 127.0.0.1 --port 5292
 ### 1. 预写规划与可选反馈（`intake prewrite`、`telemetry`）
 
 - `intake prewrite`（也可通过 `editorial prewrite` 调用）支持 `--topic`、`--domain`、`--locale`、`--audience`、`--platform`、`--prompt`、`--evidence`、`--target-words`，严格区分写作要求（任务目标）、作者预设语境（受众与平台）和待核验素材（`pending_verification`）。
+- 如需自由构思，给这两个预写命令加上 `--no-outline`，或在 Studio 选 Brief only。HTTP 和 MCP 用 `include_outline: false`。默认保留建议分节。关闭后 `sections` 为空，`outline_markdown` 仍保留任务、素材、试读问题和已选反馈。
+- 网页取材默认只存链接。显式启用在线工具后，网页采集和范文调研共用 WSC 单页 HTTP 读取。遇到访问限制、明确缺损或无可用正文时，查看 `fetch.status`。该次读取不会写入网页笔记或计为范文。旧版 WSC 可能没有质量标记，引用前仍需人工对照原页。
 - 可选参数 `--feedback-doc-id` 独立于常规大纲参数，且**必须同时显式传入非空 `--platform`**。开启后，预写最多读取该文档与平台对应的最近 **50** 条本地反馈记录，仅生成供改稿后人工试读复测的问题。
 - `telemetry record` 与 `telemetry analyze`（`--doc-id`、`--platform`、`--metrics`、`--comments`）属于**可选、带噪声的粗粒度信号，绝不充当事实证据**。比率字段（`completion_rate` 与 `ctr`）接受 `0` 到 `1` 的小数或带百分号的字符串（例如 `"75%"`，而不是裸数字 `75`，超出范围的裸数字会被拒收并记入 `ignored_invalid_metrics`），汇总均值按有效记录等权平均（`unweighted_record_mean`）计算。
+- `intake prewrite` **不支持** `--title`、`--genre`、`--style`、`--word-count`、`--language`，请改用 `--topic`、`--prompt`、`--target-words` 与 `--locale`。未登记的 `--domain`（例如 `article`）会回退到 `everyday_bilingual`。小说场景使用 `fiction_novel` 时解析为 `profile_id=fiction_novel` 与 `profile_family=fiction`（本变更同时支持 `novel` 与 `fiction` 别名，旧版 `9.1.0` 请使用标准值 `fiction_novel`）：
+
+```bash
+python -m writehub.cli intake prewrite --domain fiction_novel --locale zh-CN --platform 起点 --topic 雨夜来客 --json
+```
 
 ### 2. 综合审计、确定性事实核验与作者自查（`audit`、`editorial reader_check`）
 
+- `audit.review_summary` 单列检查范围和证据状态。仅跑 lint、缺材料、弃判或待核义时都可能 `passed=true`，它只说明已执行的自动检查没有阻断。匹配材料仍需核对原意、例外与引用。`reader_check` 是自查提示，实际记录从预写显式选取。审校不会授权发布。
 - `audit` 支持 `--file` / `--text`、`--domain`、`--evidence`、`--prompt`、`--audience`、`--locale`、`--platform`、`--bib`、`--oss`、`--links`、`--live-cite`、`--sarif`、`--rdjsonl`、`--strict-review`。
 - **仅列实际执行过的检查**：`executed_checks` 与 `reader_check.machine_checked_scope` 只包含本次真正运行过的项目（`lint`、`fact_verify`、`provenance_boundary`、`cite_check`、`dynamic_rubric`），跳过或已卸载的模块不会出现在列表中。单独调用 `editorial reader_check` 仅返回 `mode: "static_prompts_only"`，不包含 `machine_checked_scope`。
 - **事实核验器为确定性实现**：按主题范围检查数值、单位、比较方向、正反极性与限定条件条款，不制造主观分数。证据中的原始限定条件必须在正文中保留，无法识别或与证据措辞不一致的表述会转交人工复核（通过确定性检查但非原文精确匹配时标记 `needs_semantic_review: true`，无法确定匹配时保守标记为未核验或弃权）。

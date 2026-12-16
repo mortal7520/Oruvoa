@@ -52,6 +52,8 @@ def _validate_public_http_url(url: str) -> str:
     if not re.match(r"^https?://", u, re.I) or any(ch.isspace() for ch in u):
         raise ValueError("URL must be http(s):// without whitespace.")
     p = urllib.parse.urlparse(u)
+    if p.username is not None or "\\" in u or any(ord(c) < 32 for c in u):
+        raise ValueError("Credentials and ambiguous public URLs are rejected.")
     host = (p.hostname or "").lower().strip(".")
     if not host or host in ("localhost",) or host.endswith((".local", ".localhost", ".internal")):
         raise ValueError("Loopback/local URLs are rejected by SSRF guard.")
@@ -182,18 +184,49 @@ def _parse_search_output(raw: str) -> List[Dict[str, str]]:
     return out
 
 
+def _read_page(res: Mapping[str, Any], url: str) -> Dict[str, Any]:
+    """Accept a complete public WSC page only. Legacy JSON can omit ok and text_quality."""
+    try:
+        page = json.loads(res.get("stdout") or "null")
+    except ValueError:
+        page = None
+    if not isinstance(page, dict) or not isinstance(page.get("meta", {}), dict):
+        return {"status": "invalid_response" if res["status"] == "ok" else "fetch_failed"}
+    meta = page.get("meta", {})
+    signals = meta.get("content_signals", {})
+    if not isinstance(signals, dict) or signals.get("allow_cache", True) is not True:
+        return {"status": "restricted"}
+    info = {k: meta[k] for k in ("encoding", "encoding_source", "text_quality") if isinstance(meta.get(k), str)}
+    if res["status"] != "ok" or page.get("status") != 200 or page.get("ok", True) is not True or page.get("error"):
+        return {"status": "fetch_failed", **info}
+    for target in (page.get("url", url), meta.get("final_url", url)):
+        if target != url:
+            try:
+                _validate_public_http_url(target if isinstance(target, str) else "")
+            except ValueError:
+                return {"status": "restricted"}
+    body = page.get("markdown")
+    if not isinstance(body, str) or not body.strip():
+        return {"status": "empty", **info}
+    if (meta.get("truncated") or page.get("truncated")
+            or info.get("text_quality", "").strip().lower() in ("low", "incomplete")
+            or body.count("\ufffd") > 1 or re.search(r"[\ue000-\uf8ff]{3}", body)):
+        return {"status": "incomplete", **info}
+    return {"ok": True, "status": "ok", "text": body, **info}
+
+
 def fetch_url_wsc(url: str, *, timeout_sec: float = 25.0) -> Dict[str, Any]:
-    """Fetch clean Markdown for an external URL via local WebSearchCrawl (`wsc read` / `crawl fetch`)."""
+    """Use one structured HTTP reader. Never retry a refused page via a second engine."""
     if not is_module_enabled("connectors.ecosystem") or get_slot_provider("web_search_crawl") == "disabled":
         return {"ok": False, "status": "detached", "text": ""}
     u = _validate_public_http_url(url)
-    for bin_name, args in (("wsc", ["read", u]), ("crawl", ["fetch", u, "--format", "markdown"])):
-        exe = find_binary(bin_name)
-        if not exe:
-            continue
-        res = run_subprocess([exe, *args], timeout_sec=timeout_sec)
-        if res["status"] == "ok" and res["stdout"].strip():
-            return {"ok": True, "status": "ok", "engine": bin_name, "url": u, "text": res["stdout"].strip()}
+    for name, action in (("wsc", "read"), ("crawl", "fetch")):
+        exe = find_binary(name)
+        if exe:
+            res = run_subprocess([exe, action, u, "--json", "--engine", "http", "--respect-robots", "--no-cache"],
+                                 timeout_sec=timeout_sec)
+            page = _read_page(res, u)
+            return {"ok": False, "engine": name, "url": u, "text": "", **page}
     return {"ok": False, "status": "unavailable", "engine": "none", "url": u, "text": ""}
 
 

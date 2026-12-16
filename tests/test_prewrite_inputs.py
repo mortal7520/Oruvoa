@@ -640,7 +640,10 @@ class TestPrewriteInputs(unittest.TestCase):
     def test_centralized_profile_routing_localized_modes_and_no_quotas(self) -> None:
         alias_cases = (
             ("fiction_novel", "fiction_novel", "fiction"),
+            ("novel", "fiction_novel", "fiction"),
+            ("fiction", "fiction_novel", "fiction"),
             ("novel_male", "fiction_novel", "fiction"),
+            ("novel_female", "fiction_novel", "fiction"),
             ("screenplay", "screenplay_av", "fiction"),
             ("editorial_wechat", "editorial_wechat", "deep_nonfiction"),
             ("wechat_article", "editorial_wechat", "deep_nonfiction"),
@@ -651,6 +654,7 @@ class TestPrewriteInputs(unittest.TestCase):
             ("landing_page", "launch_marketing", "product_copy"),
             ("everyday_bilingual", "everyday_bilingual", "everyday"),
             ("everyday_writing", "everyday_bilingual", "everyday"),
+            ("article", "everyday_bilingual", "everyday"),
             ("tech_security_report", "technical_doc", "academic_tech"),
             ("prd_spec", "business_memo", "business_official"),
         )

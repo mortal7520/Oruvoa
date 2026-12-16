@@ -91,6 +91,18 @@ python -m writehub.cli publish pdf --file draft.md --out draft.pdf
 python -m writehub.cli serve --host 127.0.0.1 --port 5292
 ```
 
+### Windows Multiline Input
+
+On Windows, pass multiline drafts via UTF-8 `--file`, and pass multiline `--evidence` and `--prompt` inputs as existing short local UTF-8 file paths. This works with `wh.cmd` without switching launchers, as well as with `python -m writehub.cli` or wheel-installed `wh.exe` / `write-hub.exe`.
+
+Avoid passing multiline content inline in `--text`, `--evidence`, or `--prompt` through batch wrappers such as `wh.cmd`, even from a subprocess argument list. Inline newlines in any of those batch arguments can silently drop lines after the first and discard later options, even `--file`, finishing with zero claims and exit code `0`. If you must pass multiline arguments inline, call `python -m writehub.cli` or wheel-installed `wh.exe` / `write-hub.exe` directly.
+
+```powershell
+python -m writehub.cli audit --file "draft.md" --evidence "notes.md" --domain business_memo --locale en-US --json
+```
+
+You can also supply a draft via redirected UTF-8 `stdin` when you omit both `--file` and `--text`. Configure explicit UTF-8 I/O on both sides instead of relying on the default Windows shell encoding.
+
 ## v9.1.0 Workflows (US English)
 
 Supported canonical profile domains: `technical_doc`, `academic`, `editorial_wechat`, `launch_marketing`, `ecommerce_ad`, `medical_clinical`, `gov_official`, `legal_patent`, `business_memo`, `fiction_novel`, `screenplay_av`, and `everyday_bilingual` (aliases such as `tech_security_report`, `newsletter`, `landing_page`, `ecommerce_listing`, and `novel_male` also resolve via `writehub/kernel/profiles.py`). Explicit locales are `en-US` and `zh-CN` (auto-detected from text and domain when `--locale` is omitted).
@@ -98,11 +110,19 @@ Supported canonical profile domains: `technical_doc`, `academic`, `editorial_wec
 ### 1. Prewrite & Opt-In Feedback (`intake prewrite`, `telemetry`)
 
 - `intake prewrite` (or `editorial prewrite`) accepts `--topic`, `--domain`, `--locale`, `--audience`, `--platform`, `--prompt`, `--evidence`, and `--target-words`. It keeps the assignment goal, author brief, and writer-supplied evidence (`pending_verification`) strictly separated.
+- To plan without suggested sections, pass `--no-outline` to either prewrite command, select Brief only in Studio, or send `include_outline: false` over HTTP or MCP. By default, suggested sections remain enabled. Turning them off empties `sections` while keeping the brief, sources, reader questions and selected feedback in `outline_markdown`.
+- URL capture saves a reference by default. With live tools enabled, capture and recon share the WSC single-page HTTP reader. Check `fetch.status` for restrictions, damaged text and empty responses. Failed pages produce no note or exemplar. Older readers may omit quality flags. Check the original page before quoting.
 - Optional `--feedback-doc-id` is a separate prewrite flag and **requires an explicit non-blank `--platform`**. When provided, prewrite reads up to **50** recent local telemetry records for that `doc_id` and `platform` pair to append human retest questions only.
 - `telemetry record` and `telemetry analyze` (`--doc-id`, `--platform`, `--metrics`, `--comments`) are strictly **opt-in, noisy, and never treated as evidence**. Rate metrics (`completion_rate` and `ctr`) accept decimals in `[0, 1]` or explicit percent strings such as `"75%"` (not bare `75`, which is rejected into `ignored_invalid_metrics`), and averages are reported as unweighted record means (`unweighted_record_mean`).
+- `intake prewrite` does **not** support `--title`, `--genre`, `--style`, `--word-count`, or `--language`. Use `--topic`, `--prompt`, `--target-words`, and `--locale` instead. Unknown `--domain` values such as `article` fall back to `everyday_bilingual`. For fiction, `fiction_novel` resolves to `profile_id=fiction_novel` and `profile_family=fiction` (the aliases `novel` and `fiction` also work in this change, while older `9.1.0` releases should use canonical `fiction_novel`):
+
+```bash
+python -m writehub.cli intake prewrite --domain fiction_novel --locale zh-CN --platform 起点 --topic 雨夜来客 --json
+```
 
 ### 2. Audit, Deterministic Fact Checks & Reader Check (`audit`, `editorial reader_check`)
 
+- `audit.review_summary` separates coverage from evidence status. `passed=true` means the automated checks run found no blocking issue. It can accompany lint alone, missing evidence, abstentions or pending semantic review. Check meaning, caveats and citations against the source. Reader prompts are self-checks. Prewrite loads recorded feedback only on request. Audit grants no publication approval.
 - `audit` accepts `--file` / `--text`, `--domain`, `--evidence`, `--prompt`, `--audience`, `--locale`, `--platform`, `--bib`, `--oss`, `--links`, `--live-cite`, `--sarif`, `--rdjsonl`, and `--strict-review`.
 - **Checks appear only when actually run**: `executed_checks` and `reader_check.machine_checked_scope` list only checks that ran (`lint`, `fact_verify`, `provenance_boundary`, `cite_check`, `dynamic_rubric`) and omit skipped or detached stages. Standalone `editorial reader_check` returns `mode: "static_prompts_only"` with no `machine_checked_scope`.
 - **The fact verifier is deterministic**: it checks scoped numbers, units, comparatives, polarity, and caveat clauses without inventing a semantic score. Original caveats from the evidence must survive in the draft, and unrecognizable wording goes to manual review (`needs_semantic_review: true` whenever supported wording is not an exact match, or unverified/abstained when deterministic matching cannot verify it).

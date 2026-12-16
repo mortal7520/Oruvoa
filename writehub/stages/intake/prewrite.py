@@ -114,11 +114,14 @@ def build_prewrite_plan(
     locale: str = "",
     platform: str = "",
     reader_feedback: Optional[Mapping[str, Any]] = None,
+    include_outline: bool = True,
 ) -> Dict[str, Any]:
     """Build a prewrite plan retaining user-supplied evidence (pending verification), author context & localized guidance."""
     if not is_module_enabled("stages.intake"):
         return {"ok": True, "status": "detached", "topic": topic, "sections": []}
 
+    if not isinstance(include_outline, bool):
+        raise ValueError("include_outline must be a boolean.")
     raw_topic = _clean_context_str(topic)
     platform_txt = _clean_context_str(platform)
     tw = int(target_words) if (target_words is not None and int(target_words) > 0) else None
@@ -167,7 +170,7 @@ def build_prewrite_plan(
     sections: List[Dict[str, Any]] = [
         {"heading": heading, "guidance": guide_tpl.replace("{topic}", task.title)}
         for heading, guide_tpl in guidance["sections"]
-    ]
+    ] if include_outline else []
 
     author_context: Dict[str, str] = {}
     if task.audience:

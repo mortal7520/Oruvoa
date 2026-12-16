@@ -82,6 +82,7 @@ INTAKE_ACTIONS = ("capture", "recon", "work_study", "prewrite", "everyday", "rec
 FACT_ACTIONS = ("verify", "provenance", "cite", "load_retractions", "bind", "drift", "disagreement")
 EDITORIAL_ACTIONS = ("playbook", "de_spin", "dfquad", "hostile", "eq_slop", "prewrite", "compare", "dynamic_rubric", "reader_check")
 NARRATIVE_ACTIONS = ("golden3", "lorebook", "world_state", "craft_facts", "propagation_debts", "char_card", "ink", "pov_firewall", "arc_plan", "fountain_to_fdx", "fdx_to_fountain", "revision_pages")
+NARRATIVE_SECRET_VISIBILITIES = ("always", "detected", "exclude_when_detected", "never")
 KB_ACTIONS = ("query", "ingest", "reindex", "lint", "graph", "expand", "anchors", "bundle", "drift", "sync_anchor_wheel")
 GPU_ACTIONS = ("perplexity", "local_llm", "read_aloud", "pareto", "gepa", "av_timeline")
 TELEMETRY_ACTIONS = ("record", "analyze")
@@ -95,6 +96,120 @@ def _check_ran(rep: Optional[Mapping[str, Any]], *, module_id: str = "") -> bool
     if module_id and not is_module_enabled(module_id):
         return False
     return str(rep.get("status") or "").strip().lower() not in _UNRUN_STATUSES
+
+
+def _review_summary(
+    checks: List[str], evidence_status: str, facts: Optional[Mapping[str, Any]],
+    citations: Optional[Mapping[str, Any]], *, risk_checked: bool,
+) -> Dict[str, Any]:
+    """Report coverage separately from the legacy blocking decision."""
+    facts = facts or {}
+    citations = citations or {}
+    counts = facts.get("counts") or {}
+    semantic = bool(facts.get("needs_semantic_review") or facts.get("caveat_warnings"))
+    if "fact_verify" not in checks:
+        status = "detached" if evidence_status == "truth_detached" else "no_evidence"
+    elif counts.get("CONTRADICTED"):
+        status = "contradicted"
+    elif (not counts.get("SUPPORTED") or counts.get("UNVERIFIED")
+          or counts.get("PARTIALLY_SUPPORTED") or counts.get("ABSTAINED")):
+        status = "insufficient_evidence"
+    elif semantic:
+        status = "needs_semantic_review"
+    else:
+        status = "matched_to_source"
+    scope = "automated_checks" if checks or risk_checked else "no_checks"
+    if checks == ["lint"] and not risk_checked:
+        scope = "lint_only"
+    return {
+        "scope": scope,
+        "aigc_risk_checked": risk_checked,
+        "citations": citations.get("verification_status") or citations.get("status") or "not_checked",
+        "facts": status,
+        "needs_semantic_review": semantic,
+        "reader_check": "self_check",
+        "reader_feedback": "not_collected",
+        "publication_authorized": False,
+    }
+
+
+def _is_seq_list(value: Any) -> bool:
+    return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
+
+
+def _require_int(value: Any, path: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{path} must be an integer.")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    raise ValueError(f"{path} must be an integer.")
+
+
+def _validate_term_list(value: Any, path: str, *, require_non_empty: bool) -> List[str]:
+    if not _is_seq_list(value) or (require_non_empty and not value):
+        kind = "non-empty list" if require_non_empty else "list"
+        raise ValueError(f"{path} must be a {kind} of strings.")
+    out: List[str] = []
+    for idx, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{path}[{idx}] must be a non-empty string.")
+        out.append(item)
+    return out
+
+
+def _validate_narrative_records(
+    raw: Any,
+    *,
+    field: str,
+    terms_key: str,
+    chapter_key: str,
+    str_keys: Sequence[str],
+    require_non_empty: bool = False,
+    allow_known_by: bool = False,
+    enum_keys: Optional[Mapping[str, Sequence[str]]] = None,
+) -> List[Mapping[str, Any]]:
+    if not _is_seq_list(raw) or (require_non_empty and not raw):
+        kind = "non-empty list" if require_non_empty else "list"
+        raise ValueError(f"{field} must be a {kind} of objects.")
+    records: List[Mapping[str, Any]] = []
+    for idx, rec in enumerate(raw):
+        prefix = f"{field}[{idx}]"
+        if not isinstance(rec, Mapping):
+            raise ValueError(f"{prefix} must be an object.")
+        if not rec:
+            raise ValueError(f"{prefix} must be a non-empty object.")
+        if terms_key not in rec:
+            raise ValueError(f"{prefix}.{terms_key} is required.")
+        _validate_term_list(rec[terms_key], f"{prefix}.{terms_key}", require_non_empty=True)
+        if allow_known_by and "known_by" in rec:
+            _validate_term_list(rec["known_by"], f"{prefix}.known_by", require_non_empty=False)
+        if chapter_key in rec:
+            _require_int(rec[chapter_key], f"{prefix}.{chapter_key}")
+        for sk in str_keys:
+            if sk in rec and not isinstance(rec[sk], str):
+                raise ValueError(f"{prefix}.{sk} must be a string.")
+        if enum_keys:
+            for ek, allowed in enum_keys.items():
+                if ek in rec and rec[ek] not in allowed:
+                    raise ValueError(f"{prefix}.{ek} must be one of: {', '.join(allowed)}.")
+        records.append(rec)
+    return records
+
+
+def _validate_narrative_chapters(raw: Any) -> Sequence[str] | Mapping[str, str]:
+    if isinstance(raw, Mapping):
+        for k, v in raw.items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                raise ValueError("chapters mapping must have string keys and values.")
+        return raw
+    if not _is_seq_list(raw):
+        raise ValueError("chapters must be a list of strings.")
+    for idx, ch in enumerate(raw):
+        if not isinstance(ch, str):
+            raise ValueError(f"chapters[{idx}] must be a string.")
+    return raw
 
 
 class WriteHubService:
@@ -275,7 +390,19 @@ class WriteHubService:
             executed_checks.append("dynamic_rubric")
         strict_ev = bool(prof.get("strict_evidence"))
         if grounded_ev:
-            evidence_status = "checked" if "fact_verify" in executed_checks else "truth_detached"
+            if "fact_verify" not in executed_checks:
+                evidence_status = "truth_detached"
+            else:
+                total_claims = len(fact_rep.get("claims") or ())
+                abstained = int((fact_rep.get("counts") or {}).get("ABSTAINED") or 0)
+                if total_claims <= abstained:
+                    evidence_status = "no_claims_checked"
+                elif abstained > 0:
+                    evidence_status = "partially_checked"
+                elif fact_rep.get("passed") and fact_rep.get("needs_semantic_review"):
+                    evidence_status = "needs_semantic_review"
+                else:
+                    evidence_status = "checked"
         elif strict_ev:
             evidence_status = "strict_profile_missing_evidence"
         else:
@@ -348,6 +475,9 @@ class WriteHubService:
             "profile_id": prof["id"],
             "strict_evidence_profile": strict_ev,
             "evidence_status": evidence_status,
+            "review_summary": _review_summary(
+                executed_checks, evidence_status, fact_rep, cite_rep, risk_checked=_check_ran(aigc_rep),
+            ),
             "executed_checks": executed_checks,
             "blocking_count": total_blocking,
             "diagnostics": unified_diagnostics,
@@ -429,6 +559,7 @@ class WriteHubService:
                 locale=kw.get("locale", ""),
                 platform=kw.get("platform", ""),
                 reader_feedback=reader_feedback,
+                include_outline=kw.get("include_outline", True),
             )
         if act == "everyday":
             return compose_everyday_blueprint(
@@ -529,16 +660,39 @@ class WriteHubService:
         if act == "craft_facts":
             return audit_narrative_craft_facts(kw.get("chapters") or ())
         if act == "propagation_debts":
-            return collect_propagation_debts(kw.get("chapters") or (), kw.get("rule_changes") or ())
+            chapters = _validate_narrative_chapters(kw["chapters"] if "chapters" in kw else ())
+            rule_changes = _validate_narrative_records(
+                kw["rule_changes"] if "rule_changes" in kw else (),
+                field="rule_changes",
+                terms_key="superseded_terms",
+                chapter_key="changed_at_chapter",
+                str_keys=("reason", "rule_id"),
+                require_non_empty=False,
+            )
+            return collect_propagation_debts(chapters, rule_changes)
         if act == "char_card":
             return export_character_card_v3(kw.get("name", "Character"), description=kw.get("description", ""), personality=kw.get("personality", ""), scenario=kw.get("scenario", ""), lorebook_entries=kw.get("lorebook_entries") or (), tags=kw.get("tags") or ())
         if act == "ink":
             return compile_ink(kw.get("text", ""), out_json=Path(kw["out_json"]) if kw.get("out_json") else None)
         if act == "pov_firewall":
-            secrets = kw.get("secrets") or ()
-            if not secrets:
-                raise ValueError("pov_firewall requires non-empty secrets.")
-            return check_pov_firewall(kw.get("text", ""), pov_character=kw.get("pov_character", ""), chapter_num=int(kw.get("chapter_num", 1)), secrets=secrets)
+            secrets = _validate_narrative_records(
+                kw.get("secrets"),
+                field="secrets",
+                terms_key="terms",
+                chapter_key="revealed_in_chapter",
+                str_keys=("id", "title", "visibility"),
+                require_non_empty=True,
+                allow_known_by=True,
+                enum_keys={"visibility": NARRATIVE_SECRET_VISIBILITIES},
+            )
+            if "pov_character" in kw:
+                pov_character = kw["pov_character"]
+                if not isinstance(pov_character, str):
+                    raise ValueError("pov_character must be a string.")
+            else:
+                pov_character = ""
+            chapter_num = _require_int(kw["chapter_num"], "chapter_num") if "chapter_num" in kw else 1
+            return check_pov_firewall(kw.get("text", ""), pov_character=pov_character, chapter_num=chapter_num, secrets=secrets)
         if act == "arc_plan":
             ch = kw.get("current_chapter") if kw.get("current_chapter") is not None else kw.get("chapter_num", 1)
             return build_rolling_arc_plan(int(ch), arc_length=int(kw.get("arc_length", 12)), active_threads=kw.get("active_threads") or ())
@@ -726,6 +880,7 @@ __all__ = [
     "INTAKE_ACTIONS",
     "KB_ACTIONS",
     "NARRATIVE_ACTIONS",
+    "NARRATIVE_SECRET_VISIBILITIES",
     "PUBLISH_FORMATS",
     "SEMANTIC_FORMATS",
     "TELEMETRY_ACTIONS",

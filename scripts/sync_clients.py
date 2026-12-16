@@ -8,11 +8,18 @@ def build_rule_block(repo_dir: str = "<write-hub-repo>", home_dir: str = "~/.wri
  w = bool(re.match(r"^[A-Za-z]:[/\\]", home_dir) or "\\" in home_dir)
  n = home_dir.rstrip("\\/" if w else "/")
  cli, loc = (f"{n}\\bin\\wh.cmd", f"{n}\\local") if w else ("wh", f"{n}/local")
+ win_note = (
+  "- On Windows, pass multiline drafts via UTF-8 `--file` (or redirected UTF-8 stdin, omitting `--file` and `--text`) and multiline `--evidence`/`--prompt` as existing short UTF-8 file paths, which works with `wh.cmd`. "
+  "Passing multiline content inline in any `wh.cmd` argument can drop trailing lines and discard later options (even `--file`) with zero claims and exit 0, so use `python -m writehub.cli` or wheel `wh.exe`/`write-hub.exe` for inline multiline arguments.\n"
+  if w
+  else ""
+ )
  return (
   f"{BEGIN_MARKER}\n## WriteHub Writing & Copywriting Policy\n\n"
   f"Use WriteHub (`{repo_dir}`, runtime `{home_dir}`, `:5292`, CLI `{cli}`) for drafting, polishing, auditing, citing, and deriving copy:\n\n"
   "- Ground claims in supplied sources or emit `[NEED: ...]`; preserve math, code, URLs, and tables via `wh polish`/`wh audit`.\n"
-  f"- Keep private overlays in `{loc}`; run `.github/workflows/ci.yml` gates (`arch-audit --strict`, `eval --strict`, `sanitize --strict`) before release.\n{END_MARKER}"
+  f"- Keep private overlays in `{loc}`; run `.github/workflows/ci.yml` gates (`arch-audit --strict`, `eval --strict`, `sanitize --strict`) before release.\n"
+  f"{win_note}{END_MARKER}"
  )
 SKILL_MD = "---\nname: write-hub\ndescription: Zero-dependency WriteHub v9.0 writing orchestrator (5-layer / 6-stage architecture, 25 local OSS engines + sibling bridges, provenance/fact/editorial/narrative/manuscript kernels; `wh --help`, `:5292`).\n---\n# WriteHub v9.0\nStudio: `http://127.0.0.1:5292`. Run `wh --help` for commands and `wh module doctor` for active OSS engines and sibling ecosystem bridges.\n"
 def build_mcp_entry(py: str, repo: str, home: str) -> Dict[str, Any]:

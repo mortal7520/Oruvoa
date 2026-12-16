@@ -7,17 +7,15 @@ import datetime as _dt
 import hashlib
 import html
 import io
-import ipaddress
 import json
 import os
 import re
-import socket
 import tempfile
-import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from ...connectors.ecosystem import _validate_public_http_url, fetch_url_wsc
 from ...connectors.registry import find_binary, run_subprocess
 from ...kernel.manifest import get_slot_provider, is_module_enabled
 from ...kernel.store import WriteHubStore
@@ -129,49 +127,23 @@ def _extract_file(fp: Path, *, allow_live_tools: bool) -> Dict[str, Any]:
 
 def _extract_url(url: str) -> Dict[str, Any]:
     u = (url or "").strip()
-    if not _URL_RE.match(u) or any(ch.isspace() for ch in u):
-        raise ValueError("URL must start with http:// or https:// without whitespace.")
-    host = (urllib.parse.urlparse(u).hostname or "").lower().strip(".")
-    if host in ("localhost", "") or host.endswith((".local", ".localhost", ".internal")):
-        raise ValueError("Loopback/local URLs are rejected by SSRF guard.")
-    def _non_public(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-        eff = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
-        return (not eff.is_global) or eff.is_private or eff.is_loopback or eff.is_link_local or eff.is_reserved or eff.is_multicast or eff.is_unspecified
-
-    try:
-        ip = ipaddress.ip_address(host)
-        if _non_public(ip):
-            raise ValueError("Private/CGNAT/loopback IP URLs are rejected by SSRF guard.")
-    except ValueError as exc:
-        if "SSRF" in str(exc):
-            raise
-        try:
-            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        except OSError as dns_exc:
-            raise ValueError(f"Unresolvable host rejected by SSRF guard: {host}") from dns_exc
-        if not infos:
-            raise ValueError(f"Host resolved to no addresses (SSRF guard): {host}")
-        for info in infos:
-            rip = ipaddress.ip_address(info[4][0])
-            if _non_public(rip):
-                raise ValueError(f"Host '{host}' resolved to non-public/CGNAT/loopback IP (rejected by SSRF guard).")
     if _VIDEO_URL_RE.match(u) and (yt := find_binary("yt-dlp")):
+        _validate_public_http_url(u)
         with tempfile.TemporaryDirectory() as tmp:
             res = run_subprocess(
                 [yt, "--skip-download", "--write-sub", "--write-auto-sub", "--sub-langs", "zh-Hans,zh,en", "--sub-format", "vtt/srt", "-o", str(Path(tmp) / "vid.%(ext)s"), "--", u],
                 timeout_sec=35.0,
             )
+            if res["status"] != "ok":
+                return {"ok": False, "status": "fetch_failed", "text": "", "extractor": "unavailable"}
             subs = sorted(Path(tmp).glob("*.vtt")) + sorted(Path(tmp).glob("*.srt"))
-            if res["status"] == "ok" and subs:
+            if subs:
                 parsed = _parse_subtitles(subs[0].read_text(encoding="utf-8", errors="replace"))
                 if parsed.strip():
                     return {"text": parsed, "extractor": "yt_dlp_subtitles"}
-    for cli, args in (("wsc", ["read", u]), ("crawl", ["fetch", u, "--format", "markdown"])):
-        if (exe := find_binary(cli)):
-            res = run_subprocess([exe, *args], timeout_sec=30.0)
-            if res["status"] == "ok" and res["stdout"].strip():
-                return {"text": res["stdout"].strip(), "extractor": f"{cli}_cli"}
-    return {"text": "", "extractor": "unavailable", "warning": "No local wsc/crawl/yt-dlp extractor succeeded."}
+    page = fetch_url_wsc(u, timeout_sec=30.0)
+    page["extractor"] = f"{page['engine']}_cli" if page["ok"] else "unavailable"
+    return page
 
 
 def _fallback_write_note(
@@ -216,6 +188,7 @@ def capture_to_kb(
     raw = str(source or "")
     nk = (kind or "auto").strip().lower()
     extractor, warning, extracted = "inline_text", "", raw
+    source_info: Dict[str, Any] = {}
     ititle, iurl = title.strip(), source_url.strip()
 
     if nk == "auto":
@@ -239,6 +212,11 @@ def capture_to_kb(
         ititle = ititle or re.sub(r"^https?://", "", iurl).split("?")[0][:48]
         if allow_live_tools:
             res = _extract_url(iurl)
+            if "status" in res:
+                source_info["fetch"] = {k: v for k, v in res.items() if k not in ("text", "url", "extractor")}
+            if not res.get("text", "").strip():
+                return {"ok": False, "status": res["status"], "kind": nk, "extractor": res["extractor"],
+                        "error": "No usable public text. No note written.", **source_info}
             extracted, extractor, warning = res["text"], res["extractor"], res.get("warning", "")
         else:
             extracted, extractor, warning = f"Reference URL: {iurl}", "offline_url_stub", "Live fetch disabled (pass allow_live_tools=True)."
@@ -255,6 +233,7 @@ def capture_to_kb(
         return {
             "ok": True,
             "status": "knowledge_detached",
+            **source_info,
             "kind": nk,
             "extractor": extractor,
             "rel_path": "",
@@ -288,6 +267,7 @@ def capture_to_kb(
         "ok": True,
         "kind": nk,
         "extractor": extractor,
+        **source_info,
         "rel_path": ing["rel_path"],
         "note_path": ing["path"],
         "sha256": ing["sha256"],
