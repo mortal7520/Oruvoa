@@ -125,7 +125,7 @@ def run_task_recon(
         raise ValueError("Provide a topic or at least one exemplar for recon.")
 
     prof = resolve_profile(domain_id)
-    live_results: List[Dict[str, str]] = []
+    live_results: List[Dict[str, Any]] = []
     fetched_texts: List[str] = list(exemplars)
     search_status = "offline_exemplars_only"
 
@@ -136,7 +136,11 @@ def run_task_recon(
         for item in live_results[: max(0, int(fetch_top_n))]:
             url = str(item.get("url") or "").strip()
             if url:
-                fr = fetch_url_wsc(url)
+                try:
+                    fr = fetch_url_wsc(url)
+                except ValueError:
+                    fr = {"ok": False, "status": "restricted"}
+                item["fetch"] = {k: v for k, v in fr.items() if k not in ("text", "url")}
                 if fr.get("ok") and fr.get("text"):
                     fetched_texts.append(str(fr["text"]))
 

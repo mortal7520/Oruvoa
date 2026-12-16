@@ -124,9 +124,16 @@
             <input id="audienceInput" name="audience" type="text" placeholder="Optional reader audience (brief only, not evidence)" autocomplete="off">
           </div>
           <div class="brief-field brief-field-full">
-            <label for="feedbackDocIdInput">Feedback Doc ID (Outline only, requires Platform)</label>
-            <input id="feedbackDocIdInput" name="feedback_doc_id" type="text" placeholder="Optional telemetry doc_id (outline only)" autocomplete="off" aria-describedby="feedbackDocHint">
-            <div id="feedbackDocHint" class="field-hint">Opt-in for Grounded Outline only, requires Platform. Noisy reader signals, never proven evidence.</div>
+            <label for="outlineMode">Prewrite format</label>
+            <select id="outlineMode">
+              <option value="outline">Brief with suggested sections</option>
+              <option value="brief">Brief only</option>
+            </select>
+          </div>
+          <div class="brief-field brief-field-full">
+            <label for="feedbackDocIdInput">Feedback Doc ID (Prewrite only, requires Platform)</label>
+            <input id="feedbackDocIdInput" name="feedback_doc_id" type="text" placeholder="Optional telemetry doc_id" autocomplete="off" aria-describedby="feedbackDocHint">
+            <div id="feedbackDocHint" class="field-hint">Opt-in for Grounded Prewrite only, requires Platform. Noisy reader signals, never proven evidence.</div>
           </div>
         </div>
         <div class="tool-grid">

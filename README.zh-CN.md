@@ -110,6 +110,8 @@ python -m writehub.cli audit --file "draft.md" --evidence "notes.md" --domain bu
 ### 1. 预写规划与可选反馈（`intake prewrite`、`telemetry`）
 
 - `intake prewrite`（也可通过 `editorial prewrite` 调用）支持 `--topic`、`--domain`、`--locale`、`--audience`、`--platform`、`--prompt`、`--evidence`、`--target-words`，严格区分写作要求（任务目标）、作者预设语境（受众与平台）和待核验素材（`pending_verification`）。
+- 如需自由构思，给这两个预写命令加上 `--no-outline`，或在 Studio 选 Brief only。HTTP 和 MCP 用 `include_outline: false`。默认保留建议分节。关闭后 `sections` 为空，`outline_markdown` 仍保留任务、素材、试读问题和已选反馈。
+- 网页取材默认只存链接。显式启用在线工具后，网页采集和范文调研共用 WSC 单页 HTTP 读取。遇到访问限制、明确缺损或无可用正文时，查看 `fetch.status`。该次读取不会写入网页笔记或计为范文。旧版 WSC 可能没有质量标记，引用前仍需人工对照原页。
 - 可选参数 `--feedback-doc-id` 独立于常规大纲参数，且**必须同时显式传入非空 `--platform`**。开启后，预写最多读取该文档与平台对应的最近 **50** 条本地反馈记录，仅生成供改稿后人工试读复测的问题。
 - `telemetry record` 与 `telemetry analyze`（`--doc-id`、`--platform`、`--metrics`、`--comments`）属于**可选、带噪声的粗粒度信号，绝不充当事实证据**。比率字段（`completion_rate` 与 `ctr`）接受 `0` 到 `1` 的小数或带百分号的字符串（例如 `"75%"`，而不是裸数字 `75`，超出范围的裸数字会被拒收并记入 `ignored_invalid_metrics`），汇总均值按有效记录等权平均（`unweighted_record_mean`）计算。
 - `intake prewrite` **不支持** `--title`、`--genre`、`--style`、`--word-count`、`--language`，请改用 `--topic`、`--prompt`、`--target-words` 与 `--locale`。未登记的 `--domain`（例如 `article`）会回退到 `everyday_bilingual`。小说场景使用 `fiction_novel` 时解析为 `profile_id=fiction_novel` 与 `profile_family=fiction`（本变更同时支持 `novel` 与 `fiction` 别名，旧版 `9.1.0` 请使用标准值 `fiction_novel`）：
@@ -120,6 +122,7 @@ python -m writehub.cli intake prewrite --domain fiction_novel --locale zh-CN --p
 
 ### 2. 综合审计、确定性事实核验与作者自查（`audit`、`editorial reader_check`）
 
+- `audit.review_summary` 单列检查范围和证据状态。仅跑 lint、缺材料、弃判或待核义时都可能 `passed=true`，它只说明已执行的自动检查没有阻断。匹配材料仍需核对原意、例外与引用。`reader_check` 是自查提示，实际记录从预写显式选取。审校不会授权发布。
 - `audit` 支持 `--file` / `--text`、`--domain`、`--evidence`、`--prompt`、`--audience`、`--locale`、`--platform`、`--bib`、`--oss`、`--links`、`--live-cite`、`--sarif`、`--rdjsonl`、`--strict-review`。
 - **仅列实际执行过的检查**：`executed_checks` 与 `reader_check.machine_checked_scope` 只包含本次真正运行过的项目（`lint`、`fact_verify`、`provenance_boundary`、`cite_check`、`dynamic_rubric`），跳过或已卸载的模块不会出现在列表中。单独调用 `editorial reader_check` 仅返回 `mode: "static_prompts_only"`，不包含 `machine_checked_scope`。
 - **事实核验器为确定性实现**：按主题范围检查数值、单位、比较方向、正反极性与限定条件条款，不制造主观分数。证据中的原始限定条件必须在正文中保留，无法识别或与证据措辞不一致的表述会转交人工复核（通过确定性检查但非原文精确匹配时标记 `needs_semantic_review: true`，无法确定匹配时保守标记为未核验或弃权）。

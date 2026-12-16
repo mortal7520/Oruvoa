@@ -98,6 +98,41 @@ def _check_ran(rep: Optional[Mapping[str, Any]], *, module_id: str = "") -> bool
     return str(rep.get("status") or "").strip().lower() not in _UNRUN_STATUSES
 
 
+def _review_summary(
+    checks: List[str], evidence_status: str, facts: Optional[Mapping[str, Any]],
+    citations: Optional[Mapping[str, Any]], *, risk_checked: bool,
+) -> Dict[str, Any]:
+    """Report coverage separately from the legacy blocking decision."""
+    facts = facts or {}
+    citations = citations or {}
+    counts = facts.get("counts") or {}
+    semantic = bool(facts.get("needs_semantic_review") or facts.get("caveat_warnings"))
+    if "fact_verify" not in checks:
+        status = "detached" if evidence_status == "truth_detached" else "no_evidence"
+    elif counts.get("CONTRADICTED"):
+        status = "contradicted"
+    elif (not counts.get("SUPPORTED") or counts.get("UNVERIFIED")
+          or counts.get("PARTIALLY_SUPPORTED") or counts.get("ABSTAINED")):
+        status = "insufficient_evidence"
+    elif semantic:
+        status = "needs_semantic_review"
+    else:
+        status = "matched_to_source"
+    scope = "automated_checks" if checks or risk_checked else "no_checks"
+    if checks == ["lint"] and not risk_checked:
+        scope = "lint_only"
+    return {
+        "scope": scope,
+        "aigc_risk_checked": risk_checked,
+        "citations": citations.get("verification_status") or citations.get("status") or "not_checked",
+        "facts": status,
+        "needs_semantic_review": semantic,
+        "reader_check": "self_check",
+        "reader_feedback": "not_collected",
+        "publication_authorized": False,
+    }
+
+
 def _is_seq_list(value: Any) -> bool:
     return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
 
@@ -440,6 +475,9 @@ class WriteHubService:
             "profile_id": prof["id"],
             "strict_evidence_profile": strict_ev,
             "evidence_status": evidence_status,
+            "review_summary": _review_summary(
+                executed_checks, evidence_status, fact_rep, cite_rep, risk_checked=_check_ran(aigc_rep),
+            ),
             "executed_checks": executed_checks,
             "blocking_count": total_blocking,
             "diagnostics": unified_diagnostics,
@@ -521,6 +559,7 @@ class WriteHubService:
                 locale=kw.get("locale", ""),
                 platform=kw.get("platform", ""),
                 reader_feedback=reader_feedback,
+                include_outline=kw.get("include_outline", True),
             )
         if act == "everyday":
             return compose_everyday_blueprint(

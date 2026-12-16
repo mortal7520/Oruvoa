@@ -9,6 +9,7 @@
     { key: "locale", id: "localeSelect", fallback: "" },
     { key: "audience", id: "audienceInput", fallback: "" },
     { key: "platform", id: "platformInput", fallback: "" },
+    { key: "outline_mode", id: "outlineMode", fallback: "outline" },
     { key: "feedback_doc_id", id: "feedbackDocIdInput", fallback: "" },
     { key: "prompt", id: "promptInput", fallback: "" },
     { key: "evidence", id: "evidenceInput", fallback: "" },
@@ -450,6 +451,15 @@
       var ar = await api("/api/audit", auditPayload, act);
       if (ar) {
         window.WHPanels.renderLint(resultsHost, ar.lint || {}, jumpToLine);
+        if (ar.review_summary) {
+          var review = ar.review_summary;
+          var coverage = review.scope === "lint_only" ? "Lint only" : (review.scope === "no_checks" ? "No checks ran" : "Automated checks");
+          resultsHost.insertBefore(window.WHPanels.makeCard(
+            review.facts === "matched_to_source" ? "" : "warn",
+            coverage + " | " + String(review.facts || "unknown").replace(/_/g, " "),
+            "Reader questions are for self-review. No reader feedback was collected. Publication requires separate approval."
+          ), resultsHost.firstChild);
+        }
         if (ar.passed === false) {
           resultsHost.insertBefore(
             window.WHPanels.makeCard("err", "Full Audit Blocked", "One or more truth, citation, provenance, or blocking lint gates failed."),
@@ -510,7 +520,7 @@
         resultsHost.appendChild(window.WHPanels.makeCard(
           "warn",
           "Platform Required for Feedback Doc ID",
-          "Optional Feedback Doc ID applies to Grounded Outline only and requires an explicit non-blank Platform. Enter Platform in Brief or clear Feedback Doc ID."
+          "Optional Feedback Doc ID applies to both prewrite formats and requires an explicit non-blank Platform. Enter Platform in Brief or clear Feedback Doc ID."
         ));
         return;
       }
@@ -518,6 +528,7 @@
         { action: "prewrite", topic: titleInput.value || "Draft", domain_id: dom, assignment_prompt: promptTxt, evidence_snippets: evTxt.trim() ? [evTxt] : [] },
         brief
       );
+      if (brief.outline_mode === "brief") prePayload.include_outline = false;
       if (fbDocId) prePayload.feedback_doc_id = fbDocId;
       var pr = await api("/api/intake", prePayload, act);
       if (pr) {
@@ -556,7 +567,7 @@
           resultsHost.appendChild(window.WHPanels.makeCard("warn", "Opt-In Reader Feedback (" + (fb.status || "unknown") + ")", fbLines.join("\n")));
         }
         var outlineMeta = pid + (loc ? " | " + loc : "") + (evCount > 0 ? " | " + evCount + " pending verification" : "");
-        resultsHost.appendChild(window.WHPanels.makeCard("", "Prewrite Outline (" + outlineMeta + ")", pr.outline_markdown || "", [
+        resultsHost.appendChild(window.WHPanels.makeCard("", (prePayload.include_outline === false ? "Prewrite Brief (" : "Prewrite Outline (") + outlineMeta + ")", pr.outline_markdown || "", [
           {
             label: "Insert into Editor",
             onClick: function () {
