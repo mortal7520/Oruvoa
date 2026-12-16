@@ -1,19 +1,51 @@
-<div align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/masthead-dark.svg"><img src="assets/masthead-light.svg" alt="WriteHub"></picture>
 
-# WriteHub v9.1.0
+<p align="center"><strong>为正在写的作品，也为日渐成熟的作者。</strong><br>一款本地写作助手，陪伴作者从构思、起草到全稿修订。</p>
 
-**零运行时依赖的 Python 写作编排器：基于 AST 强约束的 5 层 / 6 阶段架构，连接 25 个本地开源引擎与 8 个可选本机生态桥接，提供来源边界检查、确定性条款级事实与引文核验、对白豁免中文审校、全书级 RTM、统一 LSP、A2A 发现与 4 阶段本地工作台（`:5292`）。**
+<p align="center"><a href="https://mortal7520.github.io/write-hub/">打开编辑器</a> / <a href="#快速开始">快速开始</a> / <a href="https://github.com/mortal7520/write-hub/releases/latest">版本</a> / <a href="LICENSE">MIT</a> / <a href="README.md">English</a></p>
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [在线静态工作台](https://mortal7520.github.io/write-hub/) | [版本发布](https://github.com/mortal7520/write-hub/releases)
+## 为什么做 WriteHub
 
-[![WriteHub CI](https://github.com/mortal7520/write-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/mortal7520/write-hub/actions/workflows/ci.yml)
-[![GitHub Pages](https://github.com/mortal7520/write-hub/actions/workflows/pages.yml/badge.svg)](https://mortal7520.github.io/write-hub/)
-[![Release](https://img.shields.io/github/v/release/mortal7520/write-hub)](https://github.com/mortal7520/write-hub/releases/latest)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab)](pyproject.toml)
-[![Dependencies](https://img.shields.io/badge/runtime%20deps-0%20(stdlib%20only)-2f6f4e)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-b85a3a)](LICENSE)
+一位好编辑的影响，往往留在一本未经其手的书里。作者再次提笔时，已经懂得哪一处论断尚缺依据，哪里可以少写一句，哪里虽不工整，却最见自己的神采。
 
-</div>
+这也是我对 WriteHub 的期许。陪作者在一稿又一稿的取舍中养成自己的判断，写出自己的声音，创作出真正值得读、值得传播、值得付费的作品。
+
+## 从一稿到下一稿
+
+- **立意与谋篇**　分清写作要求、事实材料与参考样文。可先拟提纲，也可自由起笔，让结构在写作中成形。
+
+- **事实与引文**　对照原始材料核查数字与引文。引用论文时，还可通过 DOI 核对题名，查询撤稿记录。
+
+- **个人风格**　拿自己的作品与新稿对读。从整稿句长、段落节奏和常用词的变化，重新审视一篇文章的声音。
+
+- **长篇叙事**　一处设定有变，可以追溯受影响的章节。依据人物视角与揭晓时点，检查故事是否提前泄露了秘密。
+
+- **读者视角**　对照新旧稿，也可把本地记录的读者反馈转为下一轮试读的问题，看看当初让读者停下来的地方，改后是否依然费解。
+
+## 开始使用
+
+网页编辑器支持本地快照和 Markdown 导出。来源核对和长篇检查需要 Python 3.10+ 本地环境。
+
+[快速开始](#快速开始) / [完整文档](#为什么升级到-writehub-v910)
+
+<details><summary>展开演示 / 润色一句话，保留原来的链接</summary>
+
+在仓库根目录运行这条 Python 命令。这个例子里，本地命令行工具删掉了开头的套话，保留了原有的 Markdown 链接。
+
+```sh
+python -m writehub.cli polish --text "值得注意的是，文中的 [原始资料](https://example.org/) 可以直接下载。" --no-oss --json
+```
+
+实测输出节选，版本 [ba11fe0](https://github.com/mortal7520/write-hub/tree/ba11fe0c7752a5bca6c0c4e5a0253a73dffc5d38)
+
+```json
+{
+  "polished_text": "文中的 [原始资料](https://example.org/) 可以直接下载。",
+  "invariants_verified": true
+}
+```
+
+</details>
 
 ---
 

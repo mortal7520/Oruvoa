@@ -1,19 +1,51 @@
-<div align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/masthead-dark.svg"><img src="assets/masthead-light.svg" alt="WriteHub"></picture>
 
-# WriteHub v9.1.0
+<p align="center"><strong>For the work in progress and the writer you are becoming.</strong><br>A local writing assistant for planning, drafting, and revising essays, technical documents, and books.</p>
 
-**Zero-dependency Python writing orchestrator on a strict 5-layer / 6-stage architecture, connecting 25 local open-source engines and 8 optional local sibling bridges with provenance boundary checks, deterministic clause-level fact and citation checks, dialogue-aware Chinese lint, unbounded manuscript RTM, unified LSP, A2A discovery, and a 4-stage local Studio (`:5292`).**
+<p align="center"><a href="https://mortal7520.github.io/write-hub/">Editor</a> / <a href="#quick-start">Start</a> / <a href="https://github.com/mortal7520/write-hub/releases/latest">Releases</a> / <a href="LICENSE">MIT</a> / <a href="README.zh-CN.md">中文</a></p>
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [Live Static Studio](https://mortal7520.github.io/write-hub/) | [Releases](https://github.com/mortal7520/write-hub/releases)
+## Why WriteHub
 
-[![WriteHub CI](https://github.com/mortal7520/write-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/mortal7520/write-hub/actions/workflows/ci.yml)
-[![GitHub Pages](https://github.com/mortal7520/write-hub/actions/workflows/pages.yml/badge.svg)](https://mortal7520.github.io/write-hub/)
-[![Release](https://img.shields.io/github/v/release/mortal7520/write-hub)](https://github.com/mortal7520/write-hub/releases/latest)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab)](pyproject.toml)
-[![Dependencies](https://img.shields.io/badge/runtime%20deps-0%20(stdlib%20only)-2f6f4e)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-b85a3a)](LICENSE)
+You can see a good editor’s hand in a book they’ve never read. The writer carries those lessons into the next manuscript. They know where an argument needs more evidence, where a paragraph could end a line earlier, and when to leave a sentence alone.
 
-</div>
+I’d like WriteHub to leave writers with that kind of judgment. I want to help them find their own voice and write something people will read to the end, recommend to a friend, and gladly pay for.
+
+## What carries over from one draft to the next
+
+- **A sense of direction**. Keep your brief, sources, and writing samples separate. Begin with an outline or let the structure emerge as you write.
+
+- **A firmer argument**. Check figures and quotations against your sources. For scholarly references, use DOIs to verify titles and look for retraction notices.
+
+- **An ear for your own voice**. Compare a draft with earlier work to see how your sentence length, paragraph rhythm, and choice of words have changed.
+
+- **A coherent story**. See which chapters a revision affects and check whether a character knows a secret too soon.
+
+- **A reader’s perspective**. Compare drafts side by side. Turn feedback you’ve saved locally into questions to ask readers about the revision.
+
+## Get started
+
+The browser editor saves local snapshots and exports Markdown. Source checks and long-form tools run locally with Python 3.10+.
+
+[Start](#quick-start) / [Full documentation](#why-writehub-v910)
+
+<details><summary>Try it / Edit Chinese prose and preserve a Markdown link</summary>
+
+Run this command at the root of the cloned repository. In this example, the Python CLI removes a stock opening and keeps the Markdown link intact.
+
+```sh
+python -m writehub.cli polish --text "值得注意的是，文中的 [原始资料](https://example.org/) 可以直接下载。" --no-oss --json
+```
+
+Selected fields from a run at [ba11fe0](https://github.com/mortal7520/write-hub/tree/ba11fe0c7752a5bca6c0c4e5a0253a73dffc5d38)
+
+```json
+{
+  "polished_text": "文中的 [原始资料](https://example.org/) 可以直接下载。",
+  "invariants_verified": true
+}
+```
+
+</details>
 
 ---
 
