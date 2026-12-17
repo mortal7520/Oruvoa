@@ -363,18 +363,20 @@ def _paired_count_issue(claim: str, sentence: str, whole: str) -> Optional[str]:
         part = part.strip()
         item = count(part)
         if not item:
-            if part.removeprefix("在") not in parts and part not in parts and _has_real_num(part):
-                # A date limits the scope of a count. A percentage describes
-                # another measurement, so it cannot cancel a count conflict.
-                period = re.search(r"\d\s*[年月日季周天时]", part)
+            nums = _parse_nums(part)
+            if nums and part.removeprefix("在") not in parts and part not in parts:
+                # Only a standalone rate is an independent measure. Treat
+                # other unmatched numeric context as potentially limiting
+                # the scope, including unfamiliar time and cohort formats.
+                rate = len(nums) == 1 and nums[0]["dim"] == "ratio"
                 exact = re.fullmatch(r"(?:\d{4}年|[\u4e00-\u9fff]*[比率]\s*\d+(?:\.\d+)?[%％])", part)
                 slot = re.sub(r"\d+(?:\.\d+)?", "#", part)
                 matches = [p for p in parts if re.sub(r"\d+(?:\.\d+)?", "#", p) == slot]
                 if exact and len(matches) == 1 and not _NEG_RE.search(part):
-                    if _parse_nums(part)[0]["val"] != _parse_nums(matches[0])[0]["val"]:
-                        issues.add("scope" if period else "measure")
+                    if nums[0]["val"] != _parse_nums(matches[0])[0]["val"]:
+                        issues.add("measure" if rate else "scope")
                 else:
-                    issues.add("unresolved_scope" if period else "unknown")
+                    issues.add("unknown" if rate else "unresolved_scope")
             continue
         if part not in local:
             continue

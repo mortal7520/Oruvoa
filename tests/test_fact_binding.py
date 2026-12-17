@@ -172,7 +172,8 @@ class TestFactBinding(unittest.TestCase):
 
     def test_compare_counts_only_inside_the_recorded_period(self):
         source = "2025年，美术馆借出11幅油画，收回4幅。"
-        for period in ("2024年", "第2季度", "2025年上半年", "2025年"):
+        for period in ("2024年", "第2季度", "2025年上半年", "2024上半年",
+                       "2024-05-01", "2025Q2", "第2期", "2025年"):
             for clauses in [(period, "美术馆借出4幅油画"), ("美术馆借出4幅油画", period)]:
                 result = verify_claims("，".join(clauses), source)
                 self.assertFalse(result["passed"])
