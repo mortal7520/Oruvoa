@@ -349,15 +349,16 @@ def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
         key = head.removeprefix("并").removesuffix("了")
         return (key, tail, number["val"]) if key else None
 
-    rows = [row for part in _CLAUSE_COMMA.split(sentence) if (row := count(part))]
+    parts = [part.strip() for part in _CLAUSE_COMMA.split(sentence)]
+    rows = [row for part in parts if (row := count(part))]
     if len(rows) < 2:
         return None
     issue = None
     for part in _CLAUSE_COMMA.split(claim):
         item = count(part)
         if not item:
-            # A preface is harmless. An unbound quantity cannot use the pooled numbers.
-            if _has_real_num(part):
+            # A verbatim date or measure already has its own source clause.
+            if part.strip() not in parts and _has_real_num(part):
                 return "unknown"
             continue
         head, obj, value = item

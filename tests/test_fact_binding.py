@@ -53,6 +53,14 @@ class TestFactBinding(unittest.TestCase):
         for text in ("核对后，美术馆借出11幅油画。", evidence):
             self.assertTrue(verify_claims(text, evidence)["passed"])
 
+    def test_verbatim_dates_and_measures_do_not_hide_the_action(self):
+        for lead, tail in [("2025年，", ""), ("3月15日，", ""), ("", "，占比36%")]:
+            source = f"{lead}美术馆借出11幅油画，收回4幅{tail}。"
+            for n, verdict in [(11, "SUPPORTED"), (4, "CONTRADICTED")]:
+                text = f"{lead}美术馆借出{n}幅油画{tail}。"
+                with self.subTest(text=text):
+                    self.assertEqual(verify_claims(text, source)["counts"][verdict], 1)
+
     def test_different_denied_counts_are_not_mutually_exclusive(self):
         for neg in ("没有", "未"):
             text = f"美术馆{neg}借出4幅油画。"
