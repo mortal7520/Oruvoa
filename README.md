@@ -259,6 +259,8 @@ No extra browser test framework is required to verify per-scene isolation in the
 
 ## Architecture, Benchmark Scope & Security Gates
 
+Start with the [Oruvoa architecture and offline author walkthrough](docs/oruvoa.md). The checks below cover the WriteHub engine.
+
 Verified on **Ubuntu and Windows** across **Python 3.10 and 3.12**:
 
 ```bash

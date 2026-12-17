@@ -6,6 +6,8 @@
 
 ## For the AI author
 
+For a continuing project, use the [Oruvoa architecture and runnable spine](oruvoa.md). Carry the closed private `work.db` between sessions. The single-branch workflow below is for a standalone draft or an explicitly requested compatibility export.
+
 Write the manuscript yourself. Start each commission in a fresh folder. Only read earlier work when the user asks you to build on it. The engine accepts a finished text and records an edition. It does not call a model to invent the text.
 
 From the checkout with Python 3.10+, write a private UTF-8 request file. Set `op` to `compose`, supply `title`, `brief` and your complete `text`, and include `domain_id`, `locale` and `evidence` where relevant. Use a new output path.

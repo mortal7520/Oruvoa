@@ -256,6 +256,8 @@ python -m writehub.cli gpu gepa \
 
 ## 工程门禁、基准口径与安全加固
 
+项目结构、交接方式和离线演练见 [Oruvoa 正式架构与作品主干](docs/oruvoa.md)。以下检查针对 WriteHub 引擎。
+
 每次提交均在 **Ubuntu 与 Windows** 的 **Python 3.10 / 3.12** 矩阵上运行门禁：
 
 ```bash

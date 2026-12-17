@@ -137,7 +137,12 @@ def _run(db, req):
         return journal.annotate(db, req, versions)
     if op == "export":
         _engine("resume", work=work, window=[0, 0])
-        return dict(ok=True, private_work=work)
+        # A v1 branch has no journal. Reopening it would erase active holds.
+        held = journal.hold(db, versions)
+        if held:
+            return dict(held, error="This branch has active holds. Transfer the closed work.db instead.")
+        return dict(ok=True, private_work=work, scope="private_branch_only",
+                    publication_authorized=False)
     if op == "handoff":
         result = _engine("resume", work=work, **({"window": req["window"]} if "window" in req else {}))
         question, = db.execute("SELECT question FROM revisions WHERE id=?", (rev,)).fetchone()
