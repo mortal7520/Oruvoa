@@ -135,19 +135,34 @@
     return { rows: rows, target: target, row: row, suffix: suffix, conflict: conflict };
   }
 
-  function saveSceneRow(slot, id, title, text, nextId) {
-    var target = slot.conflict ? (nextId || localId()) : slot.target;
-    var suffix = (slot.conflict || target !== id) ? CONFLICT_SUFFIX : "";
+  function saveSceneRow(slot, id, title, text, source) {
+    var target = slot.conflict ? localId() : slot.target;
     var row = (!slot.row || slot.conflict) ? { id: target } : slot.row;
     if (!slot.row || slot.conflict) slot.rows.push(row);
-    row.title = title + suffix;
+    row.title = title + (target === id ? "" : CONFLICT_SUFFIX);
     row.text = text;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(slot.rows));
+    var copySource = slot.conflict && source;
+    if (copySource) localStorage.setItem(briefKey(target), source);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(slot.rows));
+    } catch (err) {
+      if (copySource) localStorage.removeItem(briefKey(target));
+      throw err;
+    }
     if (slot.conflict) {
       forks.set(id, target);
+      // Undefined blocks queued stale brief writes until the author reloads.
+      briefBase.set(target, source);
+      if (source === undefined) {
+        if (state.activeId === id) {
+          $("rememberBrief").checked = false;
+          $("briefStorage").textContent = "";
+        }
+        notice("另一页已更改或清除材料。正文已另存冲突副本，材料未存。请复制需要的内容再刷新。Draft copy saved without sources. Copy them before reloading.");
+        return;
+      }
       notice("两页修改了同一篇。已另存冲突副本，后续正文写入副本。刷新可看两份。Both drafts saved. Reload to compare.");
     }
-    return target;
   }
 
   function saveScenes(added) {
@@ -156,10 +171,14 @@
     var id = cur.id, oldTitle = cur.title, oldText = cur.text;
     var title = cur.title = titleInput.value;
     var text = cur.text = editor.value;
+    var keep = $("rememberBrief").checked;
     storeEdit(function () {
       var slot = sceneSlot(id, oldTitle, oldText, added);
-      if (slot.row && slot.row.title === title + slot.suffix && slot.row.text === text) return;
-      saveSceneRow(slot, id, title, text);
+      var stored = localStorage.getItem(briefKey(slot.target)) || null;
+      var changed = stored !== (briefBase.get(slot.target) || null);
+      if (!changed && slot.row && slot.row.title === title + slot.suffix && slot.row.text === text) return;
+      if (changed) slot.conflict = true;
+      saveSceneRow(slot, id, title, text, changed ? undefined : (keep ? stored : null));
     });
   }
 
@@ -320,10 +339,6 @@
       var slot = sceneSlot(scene, title, text, false);
       var id = slot.target, key = briefKey(id);
       var stored = localStorage.getItem(key) || null;
-      if (id !== scene && !briefBase.has(id) &&
-          briefBase.get(scene) === (localStorage.getItem(briefKey(scene)) || null)) {
-        briefBase.set(id, null);
-      }
       if (stored !== briefBase.get(id)) {
         if (state.activeId === scene) {
           $("rememberBrief").checked = false;
@@ -345,20 +360,12 @@
         return;
       }
       if (slot.conflict) {
-        id = localId();
-        key = briefKey(id);
+        saveSceneRow(slot, scene, title, text, raw);
+      } else {
+        if (keep) localStorage.setItem(key, raw);
+        else localStorage.removeItem(key);
+        briefBase.set(id, raw);
       }
-      if (keep) localStorage.setItem(key, raw);
-      else localStorage.removeItem(key);
-      if (slot.conflict) {
-        try {
-          saveSceneRow(slot, scene, title, text, id);
-        } catch (err) {
-          localStorage.removeItem(key);
-          throw err;
-        }
-      }
-      briefBase.set(id, raw);
       if (state.activeId === scene) $("briefStorage").textContent = keep ? "取消勾选可清除本机副本 / Uncheck to forget." : "";
     });
   }
