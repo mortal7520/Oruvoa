@@ -16,6 +16,7 @@ class AuthorWorkTest(unittest.TestCase):
         for text, evidence in [
             ("The road is 1 km long.", "The road is 1 m long."),
             ("这是一条路。", "门开了。"),
+            ("宽度为2秒。", "宽度为2米。"),
         ]:
             with self.subTest(text=text):
                 spec = dict(brief="Check", title="Q", text=text, evidence=evidence,

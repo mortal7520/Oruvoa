@@ -636,10 +636,15 @@ class WriteHubService:
             pending = bool(draft["evidence"].strip()) and (
                 summary.get("facts") != "matched_to_source" or summary.get("needs_semantic_review")
             )
-            if audit.get("passed") is not True or summary.get("facts") == "contradicted":
-                release = "blocked"
-            elif pending:
+            blockers = [d for d in audit.get("diagnostics", ()) if d.get("severity") == "blocking"]
+            only_unverified = bool(blockers) and len(blockers) == audit.get("blocking_count") and all(
+                d.get("engine") == "fact_verify" and d.get("rule") == "fact-unverified" for d in blockers
+            )
+            if (pending and summary.get("facts") != "contradicted"
+                    and (only_unverified or (audit.get("passed") is True and not blockers))):
                 release = "needs_review"
+            elif audit.get("passed") is not True or blockers or summary.get("facts") == "contradicted":
+                release = "blocked"
             else:
                 release = "local_draft_only"
             if spec["op"] == "sample":
@@ -654,7 +659,8 @@ class WriteHubService:
             if pending:
                 result["review"]["evidence_status"] = summary.get("facts") or "insufficient_evidence"
             if not result["ok"]:
-                result.pop("sample", None)
+                for key in ("sample", "epub_base64", "docx_base64"):
+                    result.pop(key, None)
                 return result
             if spec.get("render") is True:
                 opts = dict(title=result["title"], author="AI", use_weavon=False)
