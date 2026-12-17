@@ -91,6 +91,10 @@
         request.onsuccess = function () {
           if (request.result.some(function (floor) { return seen < floor; })) return;
           next = seen + 1;
+          // Make room for the marker without publishing the new revision.
+          // Quota failure must abort the reservation, not strand every tab.
+          try { localStorage.setItem(revisionKey, String(seen).padStart(String(next).length, "0")); }
+          catch (_e) { tx.abort(); return; }
           store.delete("pending");
           store.add(next, "pending");
         };
