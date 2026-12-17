@@ -255,7 +255,7 @@ def handle_jsonrpc_request(req: Any, *, service: Optional[WriteHubService] = Non
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32002, "message": f"Unknown resource URI: {uri}"}}
         pub = asset_path("public")
         html_p = pub / "index.html"
-        txt = html_p.read_text(encoding="utf-8", errors="replace") if html_p.is_file() else "<h1>WriteHub Studio</h1>"
+        txt = html_p.read_text(encoding="utf-8", errors="replace") if html_p.is_file() else "<h1>Oruvoa Studio</h1>"
         css_p, pjs_p, ajs_p = pub / "styles.css", pub / "panels.js", pub / "app.js"
         if css_p.is_file():
             css_body = css_p.read_text(encoding="utf-8").replace("</style>", "<\\/style>")

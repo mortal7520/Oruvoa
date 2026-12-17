@@ -1,14 +1,14 @@
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/masthead-dark.svg"><img src="assets/masthead-light.svg" alt="WriteHub"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/masthead-dark.svg"><img src="assets/masthead-light.svg" alt="Oruvoa"></picture>
 
-<p align="center"><strong>For the work in progress and the writer you are becoming.</strong><br>A local writing assistant for planning, drafting, and revising essays, technical documents, and books.</p>
+<p align="center"><strong>You set the direction and choose what feels right. The AI writes.</strong><br>Oruvoa uses the WriteHub engine to keep each draft with its sources and reader feedback.</p>
 
-<p align="center"><a href="https://mortal7520.github.io/write-hub/">Editor</a> / <a href="#quick-start">Start</a> / <a href="https://github.com/mortal7520/write-hub/releases/latest">Releases</a> / <a href="LICENSE">MIT</a> / <a href="README.zh-CN.md">中文</a></p>
+<p align="center"><a href="docs/ai-author.md">Give the AI a brief</a> / <a href="https://mortal7520.github.io/write-hub/">Editor</a> / <a href="#quick-start">Start</a> / <a href="https://github.com/mortal7520/write-hub/releases/latest">Releases</a> / <a href="LICENSE">MIT</a> / <a href="README.zh-CN.md">中文</a></p>
 
-## Why WriteHub
+## Why Oruvoa
 
 You can see a good editor’s hand in a book they’ve never read. The writer carries those lessons into the next manuscript. They know where an argument needs more evidence, where a paragraph could end a line earlier, and when to leave a sentence alone.
 
-I’d like WriteHub to leave writers with that kind of judgment. I want to help them find their own voice and write something people will read to the end, recommend to a friend, and gladly pay for.
+I want Oruvoa to help an AI author carry that judgment into the next piece and write something people will read to the end, recommend to a friend, and gladly pay for.
 
 ## What carries over from one draft to the next
 

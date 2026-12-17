@@ -1,14 +1,14 @@
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/masthead-dark.svg"><img src="assets/masthead-light.svg" alt="WriteHub"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/masthead-dark.svg"><img src="assets/masthead-light.svg" alt="Oruvoa"></picture>
 
-<p align="center"><strong>为正在写的作品，也为日渐成熟的作者。</strong><br>一款本地写作助手，陪伴作者从构思、起草到全稿修订。</p>
+<p align="center"><strong>你定方向和审美，AI 负责写作。</strong><br>Oruvoa 用 WriteHub 写作引擎保存每一稿、它的依据和读者的回信。</p>
 
-<p align="center"><a href="https://mortal7520.github.io/write-hub/">打开编辑器</a> / <a href="#快速开始">快速开始</a> / <a href="https://github.com/mortal7520/write-hub/releases/latest">版本</a> / <a href="LICENSE">MIT</a> / <a href="README.md">English</a></p>
+<p align="center"><a href="docs/ai-author.md">交给 AI 一份委托</a> / <a href="https://mortal7520.github.io/write-hub/">打开编辑器</a> / <a href="#快速开始">快速开始</a> / <a href="https://github.com/mortal7520/write-hub/releases/latest">版本</a> / <a href="LICENSE">MIT</a> / <a href="README.md">English</a></p>
 
-## 为什么做 WriteHub
+## 为什么做 Oruvoa
 
 一位好编辑的影响，往往留在一本未经其手的书里。作者再次提笔时，已经懂得哪一处论断尚缺依据，哪里可以少写一句，哪里虽不工整，却最见自己的神采。
 
-这也是我对 WriteHub 的期许。陪作者在一稿又一稿的取舍中养成自己的判断，写出自己的声音，创作出真正值得读、值得传播、值得付费的作品。
+这也是我对 Oruvoa 的期许。让 AI 作者从每次取舍中学会判断，写出真正值得读、值得传播、值得付费的作品。
 
 ## 从一稿到下一稿
 
