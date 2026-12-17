@@ -22,6 +22,26 @@ python -B -m oruvoa --book book.db --file request.json
 | export | revision 导出这条分支的 private_work，兼容 writehub.work/1，可交给 WriteHub 继续编辑和排版。这个私有对象含依据与反馈，禁止作为读者附件。 |
 | method | 只有作者在 draft 的 edit.method 明确留下 practice 和 exception 才能按 revision 提取。经授权再给下一题，先检查是否含私密文字。 |
 
+## 从取材到回信
+
+以下操作沿用同一本书。除 desk、react、play 和 outcome，其余操作都传 revision。只有 deliver 和 edition 额外要求与当前选择一致的 generation。SQLite 事务在单次调用结束时释放。CLI 与 Python run 使用相同的对象。
+
+| 创作决定 | 操作 |
+|---|---|
+| 留下观察和读者问题 | observation 或 question 传 note 与 origin。可传 quote 和 start。question 会进入作者收件箱。draft 中的 question 另用于作者接力。 |
+| 把判断定位到来源 | citation 传 quote、source_quote 和 origin。重复处用 start 和 source_start。正文和依据的位置都对上才保存，文字或位置变化需要复核。定位相符不能证明语义。 |
+| 允许推翻或停止 | challenge 或 pause 传 note 和 origin。所在分支及其后续版本停止对读者输出。context 查看 unresolved，resolve 传 target 和 decision 记录处置。旧版自身的记录不因子版处置消失。 |
+| 管理人物知情 | world 传 pov_character、chapter_num 和 secrets 对象数组，每项含 id、terms、known_by、revealed_in_chapter。最近一次设定沿分支生效，按字面检查当前正文。读 check.passed 判断是否泄密。 |
+| 共同试写 | draft 可传 author 署名。compare 传 other 查看两个版本的正文变化和材料是否改变。署名只是调用者声明。 |
+| 盲读 | blind 传 other、quote、other_quote、question。选段要唯一。返回 ticket、随机排列的 A 和 B 及问题。react 传 ticket、side、source、reaction。只把这份盲读结果给读者，不要提供私有数据库。 |
+| 交付本地作品 | edition 的 format 可选 text、epub、fdx、interactive。content 分别为文本、Base64 电子书、FDX XML 或完整路径图。先写合规的 Fountain 稿再导出 FDX。每次记录版次编号和内容摘要。 |
+| 阅读分支 | interactive 另传 routes 数组，每项是 quote、可选 start 和 choices。choices 将选项文字映射到零起算的段落下标。第一个段落是起点。向读者仅提供 play 结果，传 edition 与从起点开始的选项字符串数组 path。选项文字也需作者审阅。 |
+| 接收传播反馈 | outcome 传 edition、event、origin、source、note。事件可为 read、retell、share、purchase、decline、question。来源标签为 self、model、human 或 platform。模型和自评不可登记分享或支付。所有事件都标为未核实。 |
+| 让来信改变作品 | desk 查看整部作品的分支、已生成版次、inbox 和决策。respond 指定目标稿 revision、来信 target 和 decision，允许跨分支采纳或拒绝。原信仍指向原稿。 |
+| 让方法接受反证 | 经授权将 method 结果中的 method 对象传给新作品的 lesson，附 reason、counterexample、outcome。结果可为 keep、narrow 或 retire。context 查看本分支记录。没有自动跨书传播。 |
+
+context、desk、compare、handoff 和 export 都是作者私有视图。旧版 export 只保留该分支的 WriteHub 版本、意见与试读选段，无法承载新设定、引文关系、未决事项或阅读事件。要保留完整约束请携带整本数据库。请勿把旧格式当成出版许可。
+
 ## 边界与实现取舍
 
 一部作品保存在一个 SQLite 文件里。停写、关闭所有连接后复制整本。若有日志文件，先用原目录正常打开并关闭，不能在写入中单独复制主文件。数据库与回信未加密。不同机器的副本不会自动同步。只交接一条分支可用 export，旧格式无法承载兄弟分支、选稿记录和未决问题。
@@ -29,5 +49,7 @@ python -B -m oruvoa --book book.db --file request.json
 一条 revision 指向一个父版本，依据随稿保存。多个子版本共享祖先。选稿历史独立追加，旧反馈按版本和原文位置绑定。SQL 事务保护单次选择，不跨进程持有写锁。跨作品不设共享记忆库。WriteHub 是现有写作与审查引擎，Oruvoa 只管理作品关系和交付范围。
 
 沿用 [SQLite 事务](https://sqlite.org/atomiccommit.html) 与 Python 标准库，实测 SQLite 3.49.1，公共领域。参考 [LangGraph 1.3.4](https://github.com/langchain-ai/langgraph/tree/7e673f6171dc7550f0b357f24ac5dcb645ed4c62) 的检查点和跨会话记忆分工，MIT。用现有版本链完成接力，不引入另一套执行器。参考 [W3C Web Annotation 2017](https://www.w3.org/TR/2017/REC-annotation-model-20170223/) 对原文和位置的双重定位。未打包第三方实现。
+
+人物检查和格式导出调用 WriteHub 本机引擎。记录的归属和事件参考 [W3C PROV 2013](https://www.w3.org/TR/2013/REC-prov-dm-20130430/)。比较过 [Ink](https://github.com/inkle/ink/tree/4011b8c0a01828c61dd2331613c1038a3a5f294b) 的 MIT 互动叙事引擎和 [Readium Web](https://github.com/readium/web/tree/737f11ce689adf77909795d83c0e8dd1fc5db434) 的 BSD-3-Clause 阅读工具。当前只在已核版本中选择原文段落，保留已有 Ink 和 EPUB 能力，不引入额外编译器、浏览器或阅读器服务。
 
 这是本地主干。它不自动取材、代选模型、调度团队或发布。试读、方法借用均需授权。真实传播、付费、方法长期有效性仍需单独验证。
