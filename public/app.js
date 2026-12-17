@@ -114,7 +114,19 @@
       await new Promise(function (resume) { setTimeout(resume, 16); });
     }
     try { apply(); }
-    finally { localStorage.setItem(revisionKey, String(next)); }
+    finally {
+      // The draft may already be durable. Repair just the idempotent marker
+      // under this lock, never replay the edit or advance past another writer.
+      for (var attempt = 0; ; attempt++) {
+        try { localStorage.setItem(revisionKey, String(next)); break; }
+        catch (err) {
+          var current = Number(localStorage.getItem(revisionKey));
+          if (current === next) break;
+          if (current !== seen || attempt === 8) throw err;
+          await new Promise(function (resume) { setTimeout(resume, 16); });
+        }
+      }
+    }
     await revision(db, next, true);
   }
 
