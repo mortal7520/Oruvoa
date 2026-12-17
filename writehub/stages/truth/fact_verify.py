@@ -364,16 +364,17 @@ def _paired_count_issue(claim: str, sentence: str, whole: str) -> Optional[str]:
         item = count(part)
         if not item:
             if part.removeprefix("在") not in parts and part not in parts and _has_real_num(part):
-                # Compare literal years or named rates only. An inequality
-                # or an approximation is not an assertion of exact equality.
+                # A date limits the scope of a count. A percentage describes
+                # another measurement, so it cannot cancel a count conflict.
+                period = re.search(r"\d\s*[年月日季周天时]", part)
                 exact = re.fullmatch(r"(?:\d{4}年|[\u4e00-\u9fff]*[比率]\s*\d+(?:\.\d+)?[%％])", part)
                 slot = re.sub(r"\d+(?:\.\d+)?", "#", part)
                 matches = [p for p in parts if re.sub(r"\d+(?:\.\d+)?", "#", p) == slot]
                 if exact and len(matches) == 1 and not _NEG_RE.search(part):
                     if _parse_nums(part)[0]["val"] != _parse_nums(matches[0])[0]["val"]:
-                        issues.add("scope")
+                        issues.add("scope" if period else "measure")
                 else:
-                    issues.add("unresolved_scope")
+                    issues.add("unresolved_scope" if period else "unknown")
             continue
         if part not in local:
             continue
@@ -411,7 +412,7 @@ def _paired_count_issue(claim: str, sentence: str, whole: str) -> Optional[str]:
         return None
     if "count" in issues:
         return "unknown" if issues.intersection({"scope", "unresolved_scope"}) else "conflict"
-    if issues == {"polarity"} or (bound and issues == {"scope"}):
+    if issues == {"polarity"} or (bound and issues in ({"scope"}, {"measure"})):
         return "conflict"
     if issues == {"partial"}:
         return "partial"

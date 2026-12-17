@@ -179,6 +179,15 @@ class TestFactBinding(unittest.TestCase):
                 self.assertEqual(result["counts"]["CONTRADICTED"], int(period == "2025年"))
                 self.assertEqual(result["needs_semantic_review"], period != "2025年")
 
+    def test_another_measure_is_not_a_change_of_period(self):
+        source = "2025年，归还率36%，美术馆借出11幅油画，收回4幅。"
+        for rate in ("归还率50%", "归还率超过30%", "归还率36%"):
+            for period in ("2025年", "2024年", "2025年上半年"):
+                for pair in [(rate, "美术馆借出4幅油画"), ("美术馆借出4幅油画", rate)]:
+                    result = verify_claims("，".join((period, *pair)), source)
+                    self.assertFalse(result["passed"])
+                    self.assertEqual(result["counts"]["CONTRADICTED"], int(period == "2025年"))
+
     def test_integer_display_and_unordered_pair(self):
         for text, source in [("The team met 24 readers in 2024.", "During 2024 the team met 24.0 readers."),
                              ("Kits 18 and 17 passed inspection.", "Kits 17 and 18 passed inspection.")]:
