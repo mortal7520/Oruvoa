@@ -610,13 +610,22 @@ class WriteHubService:
         if act == "work":
             spec = kw.get("spec")
             result = author_work(spec)
-            if spec["op"] != "compose":
+            if spec["op"] not in ("compose", "sample"):
                 return result
-            versions = result["work"]["versions"]
-            draft = versions[-1]
+            if spec["op"] == "sample":
+                # Inspect the whole version the reader would see, not today's
+                # head or the excerpt alone. Never send private diagnostics.
+                draft = next(v for v in spec["work"]["versions"] if v["id"] == spec["revision"])
+            else:
+                versions = result["work"]["versions"]
+                draft = versions[-1]
             audit = self.audit(draft["text"], draft.get("domain_id") or "everyday_bilingual",
                                assignment_prompt=draft["brief"], evidence_text=draft["evidence"],
                                strict_review=True, use_oss=False)
+            if spec["op"] == "sample":
+                if audit.get("passed") is not True:
+                    return {"ok": False, "release": "blocked"}
+                return result
             result["review"] = {k: audit.get(k) for k in (
                 "passed", "evidence_status", "blocking_count", "diagnostics", "review_summary")}
             result["ok"] = audit.get("passed") is True

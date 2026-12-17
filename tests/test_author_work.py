@@ -51,6 +51,16 @@ class AuthorWorkTest(unittest.TestCase):
         self.assertEqual(data["work"]["versions"][-1]["text"], text)
         self.assertFalse(set(data).intersection(("epub_base64", "docx_base64", "sample")))
 
+        fixed = self.run_work("compose", work=data["work"], base=data["head"],
+                              edit=dict(before="17", after="3", decision="Refer to the actual report."))
+        for result in (data, fixed):
+            sample = self.run_work("sample", work=result["work"], revision=data["head"],
+                                   quote="The report", question="What is the topic?")
+            self.assertEqual(sample, dict(ok=False, release="blocked"))
+        clean = self.run_work("sample", work=fixed["work"], revision=fixed["head"],
+                              quote="The report", question="What is the topic?")
+        self.assertEqual(clean, dict(ok=True, text="The report", question="What is the topic?"))
+
     def test_wrong_excerpt_or_protected_edit_cannot_replace_source(self):
         spec = dict(brief="Example", text="One. One. $x+2$", title="Trial")
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
