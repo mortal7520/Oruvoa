@@ -8,6 +8,24 @@ python -B -m oruvoa --book book.db --file request.json
 
 每次传一个 JSON 对象。不传 --file 时从标准输入读。退出 0 表示本次操作成功，退出 1 时读取 JSON 的错误或复核状态。只在受信任的私人目录打开自己的数据库。使用本包解压目录或完整仓库作为工作目录。现有 WriteHub 的安装包暂不包含此入口。
 
+## 从委托到作者样书
+
+同一 CLI 可按需选用以下操作。引用、请求文件和作品库均属私人材料。HTTP 和 MCP 的旧 work 对象不承载整本数据库。
+
+| 操作 | 请求与边界 |
+|---|---|
+| pitch | 传 revision、reader、turn、test、fallback 和 anchors。每个锚点用 field 指定 brief 或 evidence，另传 quote，重复处给 start。定位只证明材料中有这段字。 |
+| focus | 缺省读选中稿，可指定 revision。field 为 text、brief 或 evidence，start 和 size 按字符计。find 查找，下一次以 next_hit 作 start。angle.current 检查原有位置是否仍匹配。 |
+| trace | 在已存证据的稿件中按 start 和 count 分页看机器判断。same_line_citations 是作者在同一行标记的资料，可能指向别的主张。检查整稿，任何一页都不给发布许可。 |
+| learning | 沿所选或指定 revision 的祖先找最近一次正文有变化且附带方法的修改。before 和 after 是两个版本号。verified 为假，下一题还要检验。 |
+| proof | 提交选中 revision、generation 和可选 trial 对象（quote、question，可带 start），在命令行附加 --edition 指向新 ZIP。遵守未决问题和核验结果。写包失败时试读记录可能已经保存，先查 handoff。整包给作者，读者正文和电子书在 reader 下，试读选段在 trial 下，private 只给授权编辑。 |
+
+## 借鉴与取舍
+
+参考[中文作家的创作谈](https://www.chinawriter.com.cn/n1/2022/0402/c405057-32390936.html)、[Sudowrite 的场景草拟](https://docs.sudowrite.com/using-sudowrite/1ow1qkGqof9rtcyGnrWUBS/scenes--draft/49p5MTVxTKkVFEC5rVUzpY)、[The Open Notebook 的报道编辑流程](https://www.theopennotebook.com/writers-guidelines/)和[英国政府对读者需求的界定](https://guidance.publishing.service.gov.uk/writing-to-gov-uk-standards/plan-manage-content/identify-user-needs/)。分别试验从材料转向创作、另起场景、保留事实出处和让收件人能采取行动。只参考方法，未引入这些服务或复用其文稿。
+
+[STORM](https://github.com/stanford-oval/storm/tree/fb951af7744dab086e34962e9bc6fe878e145f83)（MIT）的多角度追问值得借鉴，已有 AI 调用者能提出相反假设，无需再部署模型和检索服务。[Zettlr](https://github.com/Zettlr/Zettlr/tree/0d6f36fccba5e75342b89dbde712177e6186fc91)（GPL-3.0）未引入。已归档的 [diff-match-patch](https://github.com/google/diff-match-patch/tree/62f2e689f498f9c92dbc588c58750addec9b1654)（Apache-2.0）也未引入。沿用 SQLite、现有版本比较和 WriteHub 的排印、核对及修订输出。无新增运行依赖。
+
 ## 一份作品怎样接手
 
 | op | 输入与结果 |
@@ -24,7 +42,7 @@ python -B -m oruvoa --book book.db --file request.json
 
 ## 从取材到回信
 
-以下操作沿用同一本书。除 desk、react、play 和 outcome，其余操作都传 revision。只有 deliver 和 edition 额外要求与当前选择一致的 generation。SQLite 事务在单次调用结束时释放。CLI 与 Python run 使用相同的对象。
+下表操作沿用同一本书。除 desk、react、play 和 outcome，其余操作都传 revision。deliver、edition 和 proof 另需与当前选择一致的 generation。SQLite 事务在单次调用结束时释放。CLI 与 Python run 使用相同的对象。
 
 | 创作决定 | 操作 |
 |---|---|
