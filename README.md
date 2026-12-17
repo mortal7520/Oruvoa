@@ -28,6 +28,18 @@ The browser editor saves local snapshots and exports Markdown. Source checks and
 
 [Start](#quick-start) / [Full documentation](#why-writehub-v910)
 
+<details><summary>Try a first read without giving away the ending</summary>
+
+Save a snapshot in Studio. Select the passage and choose **Craft → First Read**. Preview the text and its question before downloading. Any notes typed into the selected passage will be included. Only share the downloaded text.
+
+On the snapshot the reader saw, open **Reading note**. Record who read it, what they said and what you want to keep or change. Then try the edit and compare both versions with **Diff / Restore**. A pause might be exactly what you wanted.
+
+The note stays in this browser with that snapshot. It is excluded from the manuscript and the first-read file. Save a separate copy if you need it beyond the last 20 snapshots. Nothing is sent to readers automatically.
+
+To reopen the brief and its sources, opt in under Brief for this scene. Use only a trusted device. Uncheck it to remove the stored copy.
+
+</details>
+
 <details><summary>Try it / Edit Chinese prose and preserve a Markdown link</summary>
 
 Run this command at the root of the cloned repository. In this example, the Python CLI removes a stock opening and keeps the Markdown link intact.

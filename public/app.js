@@ -31,6 +31,9 @@
       if (Array.isArray(saved) && saved.length) {
         state.scenes = saved;
         state.activeId = saved[0].id;
+        if (window.navigator && !localStorage.getItem(revisionKey)) {
+          notice("升级前请先备份并关闭旧版标签页。旧页仍可能覆盖新稿。Back up and close older Studio tabs before editing.");
+        }
       }
       var snaps = JSON.parse(localStorage.getItem(SNAP_KEY) || "{}");
       if (snaps && typeof snaps === "object") state.snapshots = snaps;
@@ -41,18 +44,147 @@
     }
   }
 
-  function saveScenes() {
-    var cur = state.scenes.find(function (s) { return s.id === state.activeId; });
-    if (cur) { cur.title = titleInput.value; cur.text = editor.value; }
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.scenes));
-      localStorage.setItem(SNAP_KEY, JSON.stringify(state.snapshots));
-    } catch (_e) {
-      if (resultsHost && window.WHPanels && !state.quotaWarned) {
-        state.quotaWarned = true;
-        resultsHost.insertBefore(window.WHPanels.makeCard("warn", "Local Storage Quota Full", "Browser localStorage quota reached. Export Markdown (.md) or trim old snapshots to avoid losing edits."), resultsHost.firstChild);
-      }
+  // Only save the edit made here. Other tabs may hold a different edition.
+  var initialScenes, initialSnapshots, pending = 0, unsafe = false;
+  var forks = new Map(), briefBase = new Map();
+  function notice(message) {
+    var node = $("saveNotice");
+    if (!node) {
+      node = document.createElement("p");
+      node.id = "saveNotice";
+      node.setAttribute("role", "alert");
+      editor.parentNode.insertBefore(node, editor);
     }
+    node.textContent = message;
+  }
+
+  // A Web Lock orders callbacks, but another renderer can still see a stale
+  // localStorage cache. IndexedDB holds only a revision floor, never user data.
+  // A writer can be ahead if its predecessor closed during the final transaction.
+  var revisionKey = STORAGE_KEY + ":revision";
+  var ledger;
+  function revisions() {
+    if (!ledger) ledger = new Promise(function (resolve, reject) {
+      var open = indexedDB.open(revisionKey, 1);
+      open.onupgradeneeded = function () { open.result.createObjectStore("head"); };
+      open.onsuccess = function () {
+        var db = open.result;
+        db.onclose = function () { ledger = null; };
+        resolve(db);
+      };
+      open.onerror = open.onblocked = function (event) { ledger = null; reject(event); };
+    });
+    return ledger;
+  }
+
+  function revision(db, next) {
+    return new Promise(function (resolve, reject) {
+      var tx = db.transaction("head", next ? "readwrite" : "readonly");
+      var store = tx.objectStore("head");
+      var request = next ? store.put(next, 1) : store.get(1);
+      tx.oncomplete = function () { resolve(request.result); };
+      tx.onabort = reject;
+    });
+  }
+
+  async function commitEdit(apply) {
+    var db = await revisions();
+    var floor = Number(await revision(db)) || 0;
+    var seen = Number(localStorage.getItem(revisionKey)) || 0;
+    for (var i = 0; seen < floor; i++) {
+      if (i === 8) throw new Error("Storage revision not visible");
+      await new Promise(function (resume) { setTimeout(resume, 16); });
+      seen = Number(localStorage.getItem(revisionKey)) || 0;
+    }
+    var next = seen + 1;
+    apply();
+    localStorage.setItem(revisionKey, String(next));
+    await revision(db, next);
+  }
+
+  function storeEdit(apply) {
+    function failed() {
+      unsafe = true;
+      notice("未能保存。请先导出正文、复制笔记与材料再关闭。Save failed. Export and copy notes before closing.");
+    }
+    if (window.navigator && navigator.locks && window.indexedDB) {
+      pending++;
+      navigator.locks.request(STORAGE_KEY, function () { return commitEdit(apply); })
+        .catch(failed).finally(function () { pending--; });
+    } else {
+      if (window.navigator) notice("浏览器不支持跨页保护，请只开一页。Use one tab in this browser.");
+      try { apply(); } catch (_e) { failed(); }
+    }
+  }
+
+  if (window.addEventListener) window.addEventListener("beforeunload", function (e) {
+    if (pending || unsafe) { e.preventDefault(); e.returnValue = ""; }
+  });
+
+  function localId() {
+    return "sc-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+  }
+
+  function saveScenes(added) {
+    var cur = state.scenes.find(function (s) { return s.id === state.activeId; });
+    if (!cur || (!added && cur.title === titleInput.value && cur.text === editor.value)) return;
+    var id = cur.id, oldTitle = cur.title, oldText = cur.text;
+    var title = cur.title = titleInput.value;
+    var text = cur.text = editor.value;
+    storeEdit(function () {
+      var rows = JSON.parse(localStorage.getItem(STORAGE_KEY) || initialScenes);
+      var target = forks.get(id) || id;
+      var row = rows.find(function (s) { return s.id === target; });
+      var suffix = target === id ? "" : " · 冲突副本";
+      var conflict = row ? (row.title !== oldTitle + suffix || row.text !== oldText) : !added;
+      if (row && row.title === title + suffix && row.text === text) return;
+      if (conflict) {
+        target = localId();
+        suffix = " · 冲突副本";
+      }
+      if (!row || conflict) { row = { id: target }; rows.push(row); }
+      row.title = title + suffix;
+      row.text = text;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(rows));
+      if (conflict) {
+        forks.set(id, target);
+        notice("两页修改了同一篇。已另存冲突副本，后续正文写入副本。刷新可看两份。Both drafts saved. Reload to compare.");
+      }
+    });
+  }
+
+  var snapshotOwners = new Map();
+  function saveSnapshot(previous, next) {
+    var id = state.activeId;
+    var value = next && JSON.parse(JSON.stringify(next));
+    storeEdit(function () {
+      var all = JSON.parse(localStorage.getItem(SNAP_KEY) || initialSnapshots);
+      // A new snapshot follows the draft. An older note stays on its own version.
+      var target = previous ? (snapshotOwners.get(JSON.parse(previous).id) || id) : (forks.get(id) || id);
+      function matches(s) { return JSON.stringify(s) === previous; }
+      var rows = JSON.parse(localStorage.getItem(STORAGE_KEY) || initialScenes);
+      if (!rows.some(function (s) { return s.id === target; }) ||
+          (previous && forks.has(id) && target !== forks.get(id))) {
+        unsafe = true;
+        notice("稿件已改变。未写入或删除快照。请先导出，再刷新核对。Draft changed. Export before reloading.");
+        return;
+      }
+      var list = all[target] || [];
+      if (!previous) list.unshift(value);
+      else {
+        var i = list.findIndex(matches);
+        if (i < 0 || list.slice(i + 1).some(matches)) {
+          unsafe = true;
+          notice("这份快照在另一页已改变或删除。当前操作未保存，请先复制笔记再刷新。Snapshot changed. Copy notes before reloading.");
+          return;
+        }
+        if (value) list[i] = value;
+        else list.splice(i, 1);
+      }
+      all[target] = list.slice(0, 20);
+      localStorage.setItem(SNAP_KEY, JSON.stringify(all));
+      if (!previous) snapshotOwners.set(value.id, target);
+    });
   }
 
   function jumpToLine(lineNum) {
@@ -163,8 +295,40 @@
     closeDiff();
   }
 
+  // A large source must not become part of every manuscript or snapshot save.
+  function briefKey(id) { return STORAGE_KEY + ":brief:" + id; }
+  function retainBrief() {
+    var scene = state.activeId;
+    var keep = $("rememberBrief").checked;
+    var brief = readBriefInputs();
+    delete brief.feedback_doc_id;
+    var raw = keep ? JSON.stringify(brief) : null;
+    storeEdit(function () {
+      // A preceding queued keystroke may just have created a conflict copy.
+      var id = forks.get(scene) || scene, key = briefKey(id);
+      var stored = localStorage.getItem(key) || null;
+      if (id !== scene && !briefBase.has(id) &&
+          briefBase.get(scene) === (localStorage.getItem(briefKey(scene)) || null)) {
+        briefBase.set(id, null);
+      }
+      if (stored !== briefBase.get(id)) {
+        if (state.activeId === scene) $("rememberBrief").checked = false;
+        notice("另一页已更改或清除材料。本页未覆盖，请复制所需内容后刷新。Brief changed. Copy your notes before reloading.");
+        return;
+      }
+      if (keep) localStorage.setItem(key, raw);
+      else localStorage.removeItem(key);
+      briefBase.set(id, raw);
+      if (state.activeId === scene) $("briefStorage").textContent = keep ? "取消勾选可清除本机副本 / Uncheck to forget." : "";
+    });
+  }
+
   function bindBriefInvalidation() {
-    var bump = function () { state.briefRev = (state.briefRev || 0) + 1; };
+    $("rememberBrief").addEventListener("change", retainBrief);
+    var bump = function () {
+      state.briefRev = (state.briefRev || 0) + 1;
+      if ($("rememberBrief").checked) retainBrief();
+    };
     SCENE_BRIEF_FIELDS.forEach(function (f) {
       var el = $(f.id);
       if (!el) return;
@@ -191,7 +355,6 @@
     state.docRev = (state.docRev || 0) + 1;
     state.sceneRev = (state.sceneRev || 0) + 1;
     state.briefRev = (state.briefRev || 0) + 1;
-    writeBriefInputs(state.sceneBriefs[nextId] || emptyBrief());
     syncEditor();
   }
 
@@ -222,11 +385,55 @@
       host.appendChild(window.WHPanels.makeCard("", "No snapshots yet", "Click Save to capture a local rollback point."));
       return;
     }
-    list.slice(0, 8).forEach(function (sn, idx) {
-      host.appendChild(window.WHPanels.makeCard("ok", sn.label, sn.chars + " chars", [
+    list.forEach(function (sn, idx) {
+      if (idx >= 8 && !sn.reading) return;
+      var card = window.WHPanels.makeCard("ok", sn.label, sn.chars + " chars", [
         { label: "Diff / Restore", onClick: function () { showDiff(0, editor.value.length, editor.value, sn.text, null, false, editor.value); } },
-        { label: "Delete", onClick: function () { list.splice(idx, 1); saveScenes(); renderSnapshots(); } }
-      ]));
+        { label: "Delete", onClick: function () { list.splice(idx, 1); saveSnapshot(JSON.stringify(sn), null); renderSnapshots(); } }
+      ]);
+      var note = document.createElement("details");
+      note.className = "evidence-box brief-field";
+      var heading = document.createElement("summary");
+      note.appendChild(heading);
+      var hint = document.createElement("p");
+      hint.className = "field-hint";
+      hint.textContent = "随快照仅存本机，保留最近 20 版。Local only, last 20 snapshots.";
+      note.appendChild(hint);
+      function field(caption, tag) {
+        var label = document.createElement("label");
+        label.textContent = caption;
+        var el = document.createElement(tag);
+        el.spellcheck = false;
+        label.appendChild(el);
+        note.appendChild(label);
+        return el;
+      }
+      var source = field("谁读的 / Source", "select");
+      [["", "未指定 / Unspecified"], ["self", "自读 / Self"], ["model", "模型 / Model"], ["human", "真人 / Human"]].forEach(function (pair) {
+        var option = document.createElement("option");
+        option.value = pair[0];
+        option.textContent = pair[1];
+        source.appendChild(option);
+      });
+      var reaction = field("读到哪句，有何反应？ / Reaction", "textarea");
+      var choice = field("我想保留或改什么，为什么？ / My decision", "textarea");
+      var saved = sn.reading || {};
+      source.value = saved.source || "";
+      reaction.value = saved.reaction || "";
+      choice.value = saved.choice || "";
+      function mark() { heading.textContent = (sn.reading ? "● " : "") + "试读笔记 / Reading note"; }
+      mark();
+      note.addEventListener("input", function () {
+        if (!host.contains(note)) return;
+        var previous = JSON.stringify(sn);
+        if (reaction.value || choice.value || source.value) {
+          sn.reading = { source: source.value, reaction: reaction.value, choice: choice.value };
+        } else delete sn.reading;
+        mark();
+        saveSnapshot(previous, sn);
+      });
+      card.appendChild(note);
+      host.appendChild(card);
     });
   }
 
@@ -236,6 +443,18 @@
     closeDiff();
     titleInput.value = cur.title;
     editor.value = cur.text;
+    var stored = null;
+    $("briefStorage").textContent = "";
+    try {
+      var owner = forks.get(cur.id) || cur.id;
+      var raw = localStorage.getItem(briefKey(owner)) || null;
+      if (!briefBase.has(owner)) briefBase.set(owner, raw);
+      if (briefBase.get(owner) === raw) stored = JSON.parse(raw);
+    } catch (_e) {
+      $("briefStorage").textContent = "无法读取本机材料 / Could not load saved brief.";
+    }
+    $("rememberBrief").checked = !!stored;
+    writeBriefInputs(state.sceneBriefs[cur.id] || stored || emptyBrief());
     $("wordStats").textContent = cur.text.length + " chars";
     renderScenes();
     renderSnapshots();
@@ -442,6 +661,41 @@
     var promptTxt = brief.prompt;
     var evTxt = brief.evidence;
     var bibTxt = brief.bib;
+
+    if (act === "first_read") {
+      var start = editor.selectionStart, end = editor.selectionEnd;
+      var passage = text.slice(start, end);
+      var generation = nextRequestGen("results");
+      window.WHPanels.clear(resultsHost);
+      if (!passage.trim()) {
+        resultsHost.appendChild(window.WHPanels.makeCard("warn", "Select a passage · 选中试读片段",
+          "Stop where you want a first impression.\n请在正文里选到你想听听读者想法的地方。"));
+        return;
+      }
+      var fresh = captureFreshness();
+      var zh = brief.locale ? brief.locale === "zh-CN" : /[\u3400-\u9fff]/.test(passage);
+      var question = zh ? "读到这里，你觉得接下来会发生什么？哪句话让你这么想？没猜到也可以直说。"
+                        : "What do you expect to happen next, if anything? Which line gave you that impression?";
+      if (dom === "business_memo" || dom === "launch_marketing" || dom === "ecommerce_ad") {
+        question = zh ? "你读完会怎么做？动手之前，还需要问清什么？" : "What would you do next? What, if anything, would you need to ask first?";
+      } else if (dom !== "fiction_novel" && dom !== "screenplay_av") {
+        question = zh ? "你会怎样把这段话讲给朋友听？哪一句让你有了这个理解？" : "How would you explain this to a friend? Which line shaped your reading?";
+      }
+      var excerpt = passage + "\n\n" + question;
+      resultsHost.appendChild(window.WHPanels.makeCard("", zh ? "试读预览" : "First read", excerpt, [{
+        label: zh ? "下载试读稿" : "Download first-read.txt",
+        onClick: function () {
+          if (generation !== state.resultsReqGen) return;
+          if (!isRequestCurrent(fresh, "results", generation) || editor.selectionStart !== start || editor.selectionEnd !== end) {
+            window.WHPanels.clear(resultsHost);
+            resultsHost.appendChild(window.WHPanels.makeCard("warn", zh ? "选区或文稿已变，请重新预览。" : "Selection or draft changed. Preview again."));
+            return;
+          }
+          downloadText(excerpt, "first-read.txt", "text/plain;charset=utf-8");
+        }
+      }]));
+      return;
+    }
 
     if (act === "audit") {
       var auditPayload = applySharedBrief(
@@ -793,19 +1047,19 @@
     btn.addEventListener("click", function () { handlePublish(btn.getAttribute("data-pub")); });
   });
   $("addSceneBtn").addEventListener("click", function () {
-    var id = "sc-" + Date.now() + "-" + (state.scenes.length + 1);
+    var id = localId();
     state.scenes.push({ id: id, title: "Scene " + (state.scenes.length + 1), text: "" });
     switchScene(id);
-    saveScenes();
+    saveScenes(true);
   });
   $("saveSnapBtn").addEventListener("click", function () {
     saveScenes();
     var list = state.snapshots[state.activeId] || [];
     var now = new Date();
     var lbl = now.toTimeString().slice(0, 8);
-    list.unshift({ label: lbl, chars: editor.value.length, text: editor.value });
+    list.unshift({ id: localId(), label: lbl, chars: editor.value.length, text: editor.value });
     state.snapshots[state.activeId] = list.slice(0, 20);
-    saveScenes();
+    saveSnapshot(null, list[0]);
     renderSnapshots();
   });
   $("exportMdBtn").addEventListener("click", function () {
@@ -898,7 +1152,8 @@
 
   bindBriefInvalidation();
   loadScenes();
-  writeBriefInputs(emptyBrief());
+  initialScenes = JSON.stringify(state.scenes);
+  initialSnapshots = JSON.stringify(state.snapshots);
   syncEditor();
   probeBackend();
 })();
