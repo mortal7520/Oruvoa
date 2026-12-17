@@ -33,11 +33,12 @@ classifiers = [
 ]
 
 [project.scripts]
+oruvoa = "oruvoa.__main__:main"
 write-hub = "writehub.cli:main"
 wh = "writehub.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["writehub*", "evals*"]
+include = ["writehub*", "oruvoa*", "evals*"]
 
 [tool.setuptools.package-data]
 evals = ["fixtures/*.json"]

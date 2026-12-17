@@ -5,17 +5,12 @@ from pathlib import Path
 import sqlite3
 
 from writehub.surfaces.facade import WriteHubService
+from . import journal
+from .journal import required as _required
 
 
 def _pack(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
-
-
-def _required(request, key):
-    value = request.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("Missing " + key)
-    return value
 
 
 def _engine(op, **fields):
@@ -96,6 +91,11 @@ def _run(db, req):
         "SELECT rowid, revision FROM selections ORDER BY rowid DESC LIMIT 1").fetchone()
     rev = selected if op == "handoff" and "revision" not in req else _required(req, "revision")
     work = _chain(db, rev)
+    versions = work["versions"]
+    if op in ("observation", "question", "citation", "challenge", "pause", "resolve", "world",
+              "lesson", "context"):
+        _engine("resume", work=work, window=[0, 0])
+        return journal.annotate(db, req, versions)
     if op == "export":
         _engine("resume", work=work, window=[0, 0])
         return dict(ok=True, private_work=work)
@@ -105,7 +105,10 @@ def _run(db, req):
         tips = [row[0] for row in db.execute(
             "SELECT id FROM revisions r WHERE NOT EXISTS "
             "(SELECT 1 FROM revisions c WHERE c.parent=r.id) ORDER BY rowid")]
+        state = journal.context(db, versions)
         return dict(result, selected=selected, generation=generation, question=question, tips=tips,
+                    issues=state["unresolved"], world_passed=state["world"]["passed"] if state["world"] else None,
+                    history_count=len(state["entries"]),
                     readings=[r[0] for r in db.execute("SELECT DISTINCT revision FROM notes WHERE kind='feedback'")],
                     choices=[dict(revision=r, reason=s) for r, s in db.execute(
                         "SELECT revision, reason FROM selections ORDER BY rowid")])
@@ -120,9 +123,11 @@ def _run(db, req):
         result = _engine("revise", work=work, base=rev, **edit)
         v = result["work"]["versions"][-1]
         _save(db, v, req.get("question", ""))
+        if "author" in req:
+            journal.record(db, v["id"], "contribution", author=_required(req, "author"))
         return dict(ok=True, revision=v["id"], selected=selected, generation=generation)
     if op == "select":
-        if req.get("generation") != generation:
+        if type(req.get("generation")) is not int or req["generation"] != generation:
             raise ValueError("Selection changed. Read handoff again.")
         _engine("resume", work=work, window=[0, 0])
         db.execute("INSERT INTO selections VALUES(?,?)", (rev, _required(req, "decision")))
@@ -139,6 +144,9 @@ def _run(db, req):
             raise ValueError("No transferable method")
         return dict(ok=True, method={k: _required(method, k) for k in ("practice", "exception")})
     if op == "sample":
+        held = journal.hold(db, versions)
+        if held:
+            return held
         sample = _engine("sample", work=work, revision=rev, **{
             k: req[k] for k in ("quote", "question", "start") if k in req})
         if sample["ok"]:
@@ -151,8 +159,11 @@ def _run(db, req):
                 _note(db, "trials", trial)
         return sample
     if op == "deliver":
-        if rev != selected or req.get("generation") != generation:
+        if rev != selected or type(req.get("generation")) is not int or req["generation"] != generation:
             raise ValueError("Only the current selection can be delivered")
+        held = journal.hold(db, versions)
+        if held:
+            return held
         v = work["versions"][-1]
         _required(v, "text")
         result = _engine("compose", work=work, base=rev)
@@ -167,7 +178,7 @@ def run(book, request):
     if not isinstance(request, dict):
         raise ValueError("Expected one request object")
     path = Path(book).resolve()
-    write = request.get("op") in ("open", "draft", "reply", "select", "sample")
+    write = request.get("op") not in ("handoff", "context", "method", "export", "deliver")
     mode = "rwc" if request.get("op") == "open" else "rw" if write else "ro"
     with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
