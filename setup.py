@@ -32,7 +32,7 @@ def _stdlib_build_py(argv: list[str]) -> int:
     root = Path(__file__).resolve().parent
     out = Path(args.build_lib).resolve()
     ign = shutil.ignore_patterns("__pycache__", "*.pyc")
-    for pkg in ("writehub", "evals"):
+    for pkg in ("writehub", "oruvoa", "evals"):
         src_pkg = root / pkg
         if src_pkg.is_dir():
             shutil.copytree(src_pkg, out / pkg, ignore=ign, dirs_exist_ok=True)

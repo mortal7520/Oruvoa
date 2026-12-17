@@ -23,6 +23,19 @@ class AuthorSpine(unittest.TestCase):
     def use(self, op, **kwargs):
         return run(self.book, dict(op=op, **kwargs))
 
+    def test_offline_build_can_continue_a_closed_book_outside_checkout(self):
+        # -E -S excludes PYTHONPATH and installed packages, including setuptools.
+        lib = self.folder / "offline library"
+        python = [sys.executable, "-B", "-E", "-S"]
+        subprocess.run([*python, "setup.py", "build_py", "--build-lib", str(lib)],
+                       cwd=Path(__file__).resolve().parents[1], check=True, timeout=30)
+        self.use("observation", revision=self.root, note="portable", origin="fixture")
+        result = subprocess.run([*python, "-m", "oruvoa", "--book", str(self.book)],
+                                input=json.dumps(dict(op="context", revision=self.root)).encode(),
+                                cwd=lib, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["entries"][0]["note"], "portable")
+
     def test_stop_or_continue_without_forced_fork(self):
         pause = self.use("pause", revision=self.root, note="先等当事人同意", origin="author")
         self.assertIn(pause["id"], self.use("handoff")["issues"])
