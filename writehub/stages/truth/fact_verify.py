@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -287,6 +288,9 @@ def _split_zh_prefaced_clauses(sent: str, prefaced_ctx: Optional[_PrefacedCtx] =
     return segs
 
 
+_CLAUSE_COMMA = re.compile(r"，+|(?<!\d),(?!\d)")
+
+
 def _split_clauses(text: str, prefaced_ctx: Optional[_PrefacedCtx] = None) -> List[Tuple[int, str, str, bool]]:
     """Split text into verifiable claims while keeping conditional caveat & appositive ratio clauses attached."""
     out: List[Tuple[int, str, str, bool]] = []
@@ -307,7 +311,7 @@ def _split_clauses(text: str, prefaced_ctx: Optional[_PrefacedCtx] = None) -> Li
                 for idx, p in enumerate(zh_prefaced):
                     out.append((ln_no, p, s, idx > 0))
                 continue
-            parts = [p.strip() for p in re.split(r"，+|(?<!\d),(?!\d)", s) if len(p.strip()) >= 4]
+            parts = [p.strip() for p in _CLAUSE_COMMA.split(s) if len(p.strip()) >= 4]
             if len(parts) <= 1 or any(len(p) < 8 for p in parts):
                 out.append((ln_no, s, s, False))
             else:
@@ -328,6 +332,93 @@ def _has_real_num(text: str) -> bool:
 
 def _zh_comma_parts(text: str) -> List[str]:
     return [p.strip() for p in re.split(r"，+", text or "") if p.strip()]
+
+
+def _paired_count_issue(claim: str, sentence: str, whole: str) -> Optional[str]:
+    """A quantity in a neighbouring clause does not support a different action."""
+    if not _CLAUSE_COMMA.search(sentence) or _same_clause_wording(claim, sentence):
+        return None
+
+    def count(part: str) -> Optional[Tuple[str, str, float]]:
+        part = re.sub(r'^\s*\{\s*"[^"]+"\s*:\s*"', '', part)
+        item = _zh_single_qty_item(part.strip(' “「『"’”」』}'))
+        if not item:
+            return None
+        number, head, tail = item
+        if number["dim"] != "count" or number["sign"] or not re.match(r"[\u4e00-\u9fff]", tail):
+            return None
+        key = head.removeprefix("并").removesuffix("了")
+        return (key, tail, number["val"]) if key else None
+
+    parts = [part.strip() for part in _CLAUSE_COMMA.split(sentence)]
+    rows = [row for part in parts if (row := count(part))]
+    if len(rows) < 2:
+        return None
+    # Compare actions locally, but keep qualifiers from the original sentence
+    # even when the splitter extracted them into a separate segment.
+    issues = set()
+    bound = False
+    local = {part.strip() for part in _CLAUSE_COMMA.split(claim)}
+    for part in _CLAUSE_COMMA.split(whole):
+        part = part.strip()
+        item = count(part)
+        if not item:
+            nums = _parse_nums(part)
+            if nums and part.removeprefix("在") not in parts and part not in parts:
+                # Only a standalone rate is an independent measure. Treat
+                # other unmatched numeric context as potentially limiting
+                # the scope, including unfamiliar time and cohort formats.
+                rate = len(nums) == 1 and nums[0]["dim"] == "ratio"
+                exact = re.fullmatch(r"(?:\d{4}年|[\u4e00-\u9fff]*[比率]\s*\d+(?:\.\d+)?[%％])", part)
+                slot = re.sub(r"\d+(?:\.\d+)?", "#", part)
+                matches = [p for p in parts if re.sub(r"\d+(?:\.\d+)?", "#", p) == slot]
+                if exact and len(matches) == 1 and not _NEG_RE.search(part):
+                    if nums[0]["val"] != _parse_nums(matches[0])[0]["val"]:
+                        issues.add("measure" if rate else "scope")
+                else:
+                    issues.add("unknown" if rate else "unresolved_scope")
+            continue
+        if part not in local:
+            continue
+        head, obj, value = item
+        peers = [row for row in rows if row[1][0] == obj[0]]
+        names = {target for _, target, _ in peers if len(target) > 1}
+        values = set()
+        inferred = False
+        opposite = False
+        for i, (key, target, n) in enumerate(peers):
+            if target != obj and not (target == obj[0] and names == {obj}):
+                continue
+            if key != head:
+                if (n == value and _NEG_RE.sub("", key) == _NEG_RE.sub("", head)
+                        and len(_NEG_RE.findall(key)) + len(_NEG_RE.findall(head)) == 1):
+                    opposite = True
+                    continue
+                actor = head.removesuffix(key)
+                if not (i and actor and actor != head and peers[0][0].startswith(actor)):
+                    continue
+                # The second quantity is explicit. Its subject is not.
+                inferred = True
+            values.add(n)
+        if opposite:
+            issues.add("unknown" if values else "polarity")
+        elif len(values) != 1 or (value not in values and _NEG_RE.search(head)):
+            issues.add("unknown")
+        elif inferred:
+            issues.add("partial" if value in values else "conditional")
+        elif value not in values:
+            issues.add("count")
+        else:
+            bound = True
+    if not issues:
+        return None
+    if "count" in issues:
+        return "unknown" if issues.intersection({"scope", "unresolved_scope"}) else "conflict"
+    if issues == {"polarity"} or (bound and issues in ({"scope"}, {"measure"})):
+        return "conflict"
+    if issues == {"partial"}:
+        return "partial"
+    return "conditional" if issues == {"conditional"} else "unknown"
 
 
 def _zh_numeric_record_claim(seg: str, sent: str, is_cont: bool, has_real_nums: bool) -> Optional[Tuple[str, Tuple[str, ...]]]:
@@ -380,6 +471,14 @@ def _zh_record_aligned(head: str, features: Sequence[str], ev_sent: str) -> bool
     return len(ev_parts) >= 2 and _zh_head_aligned(head, ev_parts[0]) and all(f in ev_parts[1:] for f in features)
 
 
+def _bare_fields(nums: Sequence[Mapping[str, Any]]) -> Tuple[str, ...]:
+    """Match printed integers without rounding away leading zeros or reusing a field."""
+    return tuple(
+        field for n in nums if not n["unit"] and n["dim"] == "count"
+        and (field := re.sub(r"\.0+$", "", n["raw"].replace(",", ""))).isdigit()
+    )
+
+
 def _has_bare_id_unsupported_tokens(
     seg: str,
     c_toks: Set[str],
@@ -388,6 +487,20 @@ def _has_bare_id_unsupported_tokens(
 ) -> bool:
     if _same_clause_wording(seg, best["text"]) or not c_nums:
         return False
+    if (len(c_nums) > 1 or len(best["nums"]) > 1) and re.search(r"[A-Za-z]", seg) and not _TRANSITION_NUM_RE.search(seg):
+        wanted, available = _bare_fields(c_nums), _bare_fields(best["nums"])
+        if wanted and available:
+            if Counter(wanted) - Counter(available):
+                return True
+            if wanted != available and _NUM_RE.sub("#", seg) == _NUM_RE.sub("#", best["text"]):
+                # Only a plural subject enumerating the two IDs themselves.
+                # A pair in the predicate can assign values in source order.
+                return not (
+                    len(wanted) == len(available) == len(c_nums) == len(best["nums"]) == 2
+                    and len(re.findall(r"\band\b", seg, re.I)) == 1
+                    and not re.search(r"\brespectively\b", seg, re.I)
+                    and re.match(rf"^[A-Za-z]+s\s+{wanted[0]}\s+and\s+{wanted[1]}\s+[A-Za-z]", seg, re.I)
+                )
     if not all(cn.get("embedded_id") for cn in c_nums):
         return False
     return bool(c_toks - best["tokens"])
@@ -532,6 +645,7 @@ def verify_claims(
         c_nums = _parse_nums(seg)
         c_comps = [(m.group(1).lower(), m.group(2).lower()) for rx in (_COMP_EN_RE, _COMP_ZH_RE) for m in rx.finditer(seg)]
         needs_review = False
+        pair_issue = None
         has_real_nums = any(not cn["embedded_id"] for cn in c_nums)
         zh_rec = _zh_numeric_record_claim(seg, sent, is_cont, has_real_nums)
         if _OPINION_RE.search(seg) and not c_nums:
@@ -556,7 +670,12 @@ def verify_claims(
                 exact_sent = 1 if _same_clause_wording(sent, card["sentence"]) else 0
                 exact_text = 1 if _same_clause_wording(seg, card["text"]) else 0
                 aligned = 1 if (zh_rec is not None and ov >= 0.25 and _zh_record_aligned(zh_rec[0], zh_rec[1], card["sentence"])) else 0
-                cand_key = (exact_sent, aligned, exact_text, ov)
+                # Among equally relevant records, prefer the one carrying the
+                # entire printed tuple. Never source the fields independently.
+                same_record = len(c_nums) > 1 and len(c_nums) == len(card["nums"]) and all(
+                    cn["raw"] == en["raw"] for cn, en in zip(c_nums, card["nums"])
+                )
+                cand_key = (exact_sent, aligned, exact_text, ov, same_record)
                 if cand_key > best_key:
                     best_key, best_score, best = cand_key, ov, card
             if best is None or best_score < 0.25:
@@ -573,8 +692,23 @@ def verify_claims(
                 else:
                     num_checks = [_nums_match(cn, best["nums"], scoped_ratio_pool) for cn in c_nums] if c_nums else []
                 zh_prefaced_issue = _zh_prefaced_item_issue(seg, sent, prefaced_ctx, best)
-                if swapped:
+                if c_nums and not _same_clause_wording(sent, best["sentence"]):
+                    pair_issue = _paired_count_issue(seg, best["sentence"], sent)
+                if pair_issue == "conflict":
+                    verdict, reason = "CONTRADICTED", f"Conflicting quantity, qualifier or polarity in {best['card_id']} (L{best['line']})."
+                elif pair_issue == "conditional":
+                    needs_review = True
+                    verdict, reason = "UNVERIFIED", f"The action has a different count in {best['card_id']}. Check the unstated subject before attribution."
+                elif pair_issue == "unknown" or (pair_issue == "partial" and (
+                    len(c_nums) != 1 or _NEG_RE.search(seg) or _NEG_RE.search(best["sentence"])
+                )):
+                    needs_review = True
+                    verdict, reason = "UNVERIFIED", f"Cannot bind this action and count to the same subject in {best['card_id']} (L{best['line']})."
+                elif swapped:
                     verdict, reason = "CONTRADICTED", f"Entity comparative reversed vs {best['card_id']}."
+                elif pair_issue == "partial":
+                    needs_review = True
+                    verdict, reason = "PARTIALLY_SUPPORTED", f"Count and action match, but the subject is implicit in {best['card_id']} (L{best['line']})."
                 elif any(x is False for x in num_checks) or (
                     num_checks
                     and all(x is True for x in num_checks)
@@ -592,7 +726,8 @@ def verify_claims(
                 elif zh_rec is not None and not _zh_record_aligned(zh_rec[0], zh_rec[1], best["sentence"]):
                     verdict, reason = "UNVERIFIED", f"Chinese numeric-head feature is not literally aligned within the same evidence sentence as {best['card_id']} (L{best['line']})."
                 elif _has_bare_id_unsupported_tokens(seg, c_toks, c_nums, best):
-                    verdict, reason = "UNVERIFIED", f"Identifier-only match cannot support additional terms absent from {best['card_id']} (L{best['line']})."
+                    pair_issue, needs_review = "unknown", True
+                    verdict, reason = "UNVERIFIED", f"Identifier or associated fields not established by {best['card_id']} (L{best['line']})."
                 elif _has_only_num_unit_overlap(seg, c_toks, c_nums, best):
                     verdict, reason = "UNVERIFIED", f"Quantity-unit-only match cannot support additional terms absent from {best['card_id']} (L{best['line']})."
                 elif zh_prefaced_issue == "subject":
@@ -610,7 +745,7 @@ def verify_claims(
                         reason = f"Only deterministic checks passed against {best['card_id']} (L{best['line']}); wording differs and needs semantic review."
 
         used_llm = False
-        if use_local_llm and verdict == "UNVERIFIED" and combined_ev.strip():
+        if use_local_llm and not pair_issue and verdict == "UNVERIFIED" and combined_ev.strip():
             from ...connectors.local_gpu import call_local_llm
             nli = call_local_llm(f"Evidence:\n{combined_ev}\n\nClaim: {seg}\nRespond ONLY with SUPPORTED, CONTRADICTED, or UNVERIFIED.", system="Strict factual NLI judge.")
             raw_tok = str(nli.get("content") or "").strip().upper().split()[0] if nli.get("ok") and nli.get("content") else ""
@@ -625,7 +760,7 @@ def verify_claims(
             "reason": reason,
             "evidence_card_id": best["card_id"] if best else "",
             "evidence_line": best["line"] if best else 0,
-            "evidence_quote": best["text"][:160] if best else "",
+            "evidence_quote": best["sentence" if pair_issue else "text"][:160] if best else "",
             "needs_semantic_review": needs_review,
             "via_local_llm": used_llm,
         })

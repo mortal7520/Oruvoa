@@ -470,7 +470,7 @@ class WriteHubService:
         if self.store is not None:
             self.store.record_audit_run(domain_id, passed, total_blocking, {"findings": len(all_findings)})
         out: Dict[str, Any] = {
-            "ok": True,
+            "ok": passed,
             "passed": passed,
             "domain_id": domain_id,
             "profile_id": prof["id"],
@@ -583,7 +583,9 @@ class WriteHubService:
             kb_enabled = is_module_enabled("stages.knowledge")
             kb = Path(kw["kb_dir"]) if kw.get("kb_dir") else (default_kb_dir() if (kb_enabled and not str(ev_txt).strip()) else None)
             kb_fn = query_kb if kb_enabled else None
-            return verify_claims(kw.get("text", ""), ev_txt, kb_dir=kb, store=self.store, kb_query_fn=kb_fn, allow_kb=kb_enabled, scope_keywords=kw.get("scope_keywords") or (), use_local_llm=coerce_bool(kw.get("use_local_llm"), False))
+            report = verify_claims(kw.get("text", ""), ev_txt, kb_dir=kb, store=self.store, kb_query_fn=kb_fn, allow_kb=kb_enabled, scope_keywords=kw.get("scope_keywords") or (), use_local_llm=coerce_bool(kw.get("use_local_llm"), False))
+            # Internal verifiers use ok for availability. Public gates report the decision.
+            return {**report, "ok": report["passed"]}
         if act == "provenance":
             return audit_provenance_boundary(kw.get("text", ""), assignment_prompt=kw.get("assignment_prompt", ""), evidence_text=kw.get("evidence_text", ""), domain_id=kw.get("domain_id", "everyday_bilingual"))
         if act == "cite":
