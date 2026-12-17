@@ -356,6 +356,9 @@ def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
     for part in _CLAUSE_COMMA.split(claim):
         item = count(part)
         if not item:
+            # A preface is harmless. An unbound quantity cannot use the pooled numbers.
+            if _has_real_num(part):
+                return "unknown"
             continue
         head, obj, value = item
         peers = [row for row in rows if row[1][0] == obj[0]]
@@ -376,7 +379,8 @@ def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
         if len(values) != 1:
             return "unknown"
         if value not in values:
-            return "conflict"
+            # Denying one quantity says nothing about a different denied quantity.
+            return "unknown" if _NEG_RE.search(head) else "conflict"
     return issue
 
 

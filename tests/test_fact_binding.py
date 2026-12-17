@@ -38,6 +38,30 @@ class TestFactBinding(unittest.TestCase):
             self.assertEqual(report["counts"]["PARTIALLY_SUPPORTED"], 1)
             self.assertTrue(report["needs_semantic_review"])
 
+    def test_unbound_numeric_clause_cannot_borrow_a_neighbour(self):
+        evidence = "美术馆借出11幅油画，收回4幅。"
+        for text, source in [
+            ("美术馆借出4幅油画并收回11幅。", evidence),
+            ("美术馆借出4幅油画、收回11幅。", evidence),
+            ("2 组说明错误的样本被联合验收拦截了", "联合验收放行了 2 组说明错误的样本，拦截了 0 组"),
+            ("书库调出9箱书并入库3箱。", "书库调出3箱书，入库9箱。"),
+        ]:
+            with self.subTest(text=text):
+                result = verify_claims(text, source)
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["counts"]["UNVERIFIED"], 1)
+        for text in ("核对后，美术馆借出11幅油画。", evidence):
+            self.assertTrue(verify_claims(text, evidence)["passed"])
+
+    def test_different_denied_counts_are_not_mutually_exclusive(self):
+        for neg in ("没有", "未"):
+            text = f"美术馆{neg}借出4幅油画。"
+            source = f"美术馆{neg}借出11幅油画，收回4幅。"
+            result = verify_claims(text, source)
+            self.assertEqual(result["counts"]["UNVERIFIED"], 1)
+            self.assertTrue(result["needs_semantic_review"])
+            self.assertTrue(verify_claims(source, source)["passed"])
+
     def test_no_model_upgrade_of_missing_action(self):
         with patch("writehub.connectors.local_gpu.call_local_llm") as model:
             report = verify_claims("编辑改写了3段。", "编辑删去3段，保留了1段。", use_local_llm=True)
