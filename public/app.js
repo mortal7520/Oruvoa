@@ -402,7 +402,7 @@
     state.docRev = (state.docRev || 0) + 1;
     state.sceneRev = (state.sceneRev || 0) + 1;
     state.briefRev = (state.briefRev || 0) + 1;
-    syncEditor();
+    syncEditor(!state.sceneBriefs[nextId]);
   }
 
   function renderScenes() {
@@ -433,7 +433,6 @@
       return;
     }
     list.forEach(function (sn, idx) {
-      if (idx >= 8 && !sn.reading) return;
       var card = window.WHPanels.makeCard("ok", sn.label, sn.chars + " chars", [
         { label: "Diff / Restore", onClick: function () { showDiff(0, editor.value.length, editor.value, sn.text, null, false, editor.value); } },
         { label: "Delete", onClick: function () { list.splice(idx, 1); saveSnapshot(JSON.stringify(sn), null); renderSnapshots(); } }
@@ -484,22 +483,34 @@
     });
   }
 
-  function syncEditor() {
+  function syncEditor(firstVisit) {
     var cur = state.scenes.find(function (s) { return s.id === state.activeId; }) || state.scenes[0];
     if (!cur) return;
     closeDiff();
-    titleInput.value = cur.title;
-    editor.value = cur.text;
     var stored = null;
     $("briefStorage").textContent = "";
     try {
       var owner = forks.get(cur.id) || cur.id;
+      // On first visit, read the draft and its notes alongside its source.
+      // Later visits must preserve this tab's edits, including unsaved briefs.
+      if (firstVisit) {
+        var rows = JSON.parse(localStorage.getItem(STORAGE_KEY) || initialScenes);
+        var current = rows.find(function (s) { return s.id === owner; });
+        if (current) {
+          cur.title = current.title;
+          cur.text = current.text;
+          var versions = JSON.parse(localStorage.getItem(SNAP_KEY) || initialSnapshots);
+          state.snapshots[cur.id] = versions[owner] || [];
+        }
+      }
       var raw = localStorage.getItem(briefKey(owner)) || null;
       if (!briefBase.has(owner)) briefBase.set(owner, raw);
       if (briefBase.get(owner) === raw) stored = JSON.parse(raw);
     } catch (_e) {
       $("briefStorage").textContent = "无法读取本机材料 / Could not load saved brief.";
     }
+    titleInput.value = cur.title;
+    editor.value = cur.text;
     $("rememberBrief").checked = !!stored;
     writeBriefInputs(state.sceneBriefs[cur.id] || stored || emptyBrief());
     $("wordStats").textContent = cur.text.length + " chars";
