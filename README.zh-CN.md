@@ -113,7 +113,14 @@ flowchart LR
 ```bash
 git clone https://github.com/mortal7520/write-hub.git
 cd write-hub
+python -m writehub.cli fact verify --text "阅览室每天上午 9 点开放。" --evidence "阅览室每天上午 9 点开放。" --json
+```
 
+先看 `claims[0].verdict`。原句和资料一致时，结果是 `SUPPORTED`。只把 `--text` 里的 `9` 改成 `10`，再运行一次。结果会变成 `CONTRADICTED`，`evidence_quote` 会列出供你核对的原文。
+
+下面的命令可以按需单独运行。请把 `draft.md`、`notes.md` 和 `refs.bib` 换成自己的稿件、资料和参考文献路径。先确认资料文件存在，否则 `--evidence` 会把文件名当作资料正文。部分命令需要额外工具或网络。
+
+```bash
 # 1. 检查 14 个收敛模块、25 个本地开源引擎与 8 个生态桥接状态
 python -m writehub.cli module doctor --json
 

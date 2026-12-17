@@ -113,7 +113,14 @@ Requires **Python 3.10+** only (zero pip dependencies).
 ```bash
 git clone https://github.com/mortal7520/write-hub.git
 cd write-hub
+python -m writehub.cli fact verify --text "The reading room opens at 9 am." --evidence "The reading room opens at 9 am." --json
+```
 
+Look for `SUPPORTED` in `claims[0].verdict`. Change the opening time to `10` in `--text` alone and run it again. You’ll see `CONTRADICTED` and the original wording in `evidence_quote`.
+
+Run the commands below individually. Substitute your draft, source notes and bibliography for `draft.md`, `notes.md` and `refs.bib`. Check the notes path first. If the file is missing, `--evidence` treats the filename as source text. Some commands require extra tools or network access.
+
+```bash
 # 1. Inspect 14 converged modules, 25 local OSS engines and 8 sibling bridges
 python -m writehub.cli module doctor --json
 
