@@ -33,6 +33,14 @@ class ReaderPaths(unittest.TestCase):
         self.call("select", revision=self.b, decision="go", generation=1)
         self.call("react", ticket=view["ticket"], side=side, source="model", reaction="pause")
         self.assertEqual(self.call("handoff")["feedback"], [])
+        desk = self.call("desk")
+        self.assertEqual(desk["inbox"][0]["revision"], self.a)
+        target = desk["inbox"][0]["id"]
+        result = self.call("respond", revision=self.b, target=target, decision="Keep the current opening")
+        self.assertEqual(result["read_revision"], self.a)
+        self.assertEqual(self.call("desk")["inbox"], [])
+        with self.assertRaises(ValueError):
+            self.call("respond", revision=self.b, target=target, decision="Second response")
         self.assertEqual(self.call("handoff", revision=self.a)["feedback"][0]["reaction"], "pause")
         self.call("pause", revision=self.b, origin="author", note="hold")
         self.assertFalse(self.call("blind", **args)["ok"])

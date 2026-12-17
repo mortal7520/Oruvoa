@@ -112,3 +112,42 @@ def hold(db, versions):
     if state["unresolved"] or (state["world"] and not state["world"]["passed"]):
         return dict(ok=False, release="needs_review")
     return None
+
+
+def reading_id(revision, number):
+    return f"reading/{revision}/{number}"
+
+
+def _desk_entries(db):
+    # The v1 notes table is append-only. Index old and new replies exactly once.
+    entries, counts = history(db), {}
+    for rev, body in db.execute("SELECT revision,body FROM notes WHERE kind='feedback' ORDER BY rowid"):
+        counts[rev] = counts.get(rev, 0) + 1
+        entries.append(dict(json.loads(body), id=reading_id(rev, counts[rev]), kind="reading"))
+    return entries
+
+
+def desk(db, selected, generation):
+    """Private work-wide index. A reader can report on a branch long after selection."""
+    entries = _desk_entries(db)
+    handled = {e["target"] for e in entries if e["kind"] == "response"}
+    inbox = [e for e in entries if e["kind"] in ("question", "outcome", "reading") and e["id"] not in handled]
+    return dict(ok=True, selected=selected, generation=generation, inbox=inbox,
+                branches=[dict(revision=r, parent=p, question=q) for r, p, q in db.execute(
+                    "SELECT id,parent,question FROM revisions ORDER BY rowid")],
+                decisions=[e for e in entries if e["kind"] == "response"],
+                editions=[dict(id=e["id"], revision=e["revision"], digest=e["digest"], format=e["format"])
+                          for e in entries if e["kind"] == "edition"])
+
+
+def respond(db, req, revision):
+    target = required(req, "target")
+    entries = _desk_entries(db)
+    original = next((e for e in entries if e["kind"] in ("reading", "question", "outcome")
+                     and e["id"] == target), None)
+    if not original or any(e["kind"] == "response" and e["target"] == target for e in entries):
+        raise ValueError("Unknown or already handled input")
+    # A decision may apply to a different branch. The reader's original stays put.
+    key = record(db, revision, "response", target=target, read_revision=original["revision"],
+                 decision=required(req, "decision"))
+    return dict(ok=True, id=key, revision=revision, read_revision=original["revision"])

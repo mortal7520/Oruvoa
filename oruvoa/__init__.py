@@ -43,6 +43,10 @@ def _chain(db, revision):
 
 def _note(db, kind, entry):
     db.execute("INSERT INTO notes VALUES(?,?,?)", (entry["revision"], kind, _pack(entry)))
+    if kind == "feedback":
+        count, = db.execute("SELECT count(*) FROM notes WHERE kind='feedback' AND revision=?",
+                            (entry["revision"],)).fetchone()
+        return journal.reading_id(entry["revision"], count)
 
 
 def _save(db, version, question):
@@ -89,6 +93,8 @@ def _run(db, req):
         raise ValueError("Unsupported book")
     generation, selected = db.execute(
         "SELECT rowid, revision FROM selections ORDER BY rowid DESC LIMIT 1").fetchone()
+    if op == "desk":
+        return journal.desk(db, selected, generation)
     if op == "outcome":
         return readers.outcome(db, req)
     if op == "react":
@@ -100,6 +106,8 @@ def _run(db, req):
     rev = selected if op == "handoff" and "revision" not in req else _required(req, "revision")
     work = _chain(db, rev)
     versions = work["versions"]
+    if op == "respond":
+        return journal.respond(db, req, rev)
     if op in ("compare", "blind"):
         other = _required(req, "other")
         right = _chain(db, other)
@@ -154,8 +162,9 @@ def _run(db, req):
     if op == "reply":
         fields = {k: req[k] for k in ("quote", "reaction", "source", "start") if k in req}
         result = _engine("reply", work=work, revision=rev, **fields)
-        _note(db, "feedback", result["work"]["feedback"][-1])
-        return dict(ok=True, revision=rev)
+        reading = result["work"]["feedback"][-1]
+        key = _note(db, "feedback", reading)
+        return dict(ok=True, revision=rev, id=key)
     if op == "method":
         result = _engine("method", work=work, revision=rev)
         method = result.get("method")
@@ -198,7 +207,7 @@ def run(book, request):
     if not isinstance(request, dict):
         raise ValueError("Expected one request object")
     path = Path(book).resolve()
-    write = request.get("op") not in ("handoff", "context", "method", "export", "deliver", "compare", "play")
+    write = request.get("op") not in ("handoff", "context", "method", "export", "deliver", "compare", "play", "desk")
     mode = "rwc" if request.get("op") == "open" else "rw" if write else "ro"
     with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
