@@ -76,3 +76,20 @@ class Commission(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertFalse(z.exists())
 
+    def test_trace_is_not_a_release(self):
+        with self.assertRaises(ValueError):
+            self.go("trace")
+        v = self.go("draft", revision=self.rev, edit=dict(before="开门。\n\n天亮了。",
+                    after="The report has 17 pages.\nThe note has 2 pages.",
+                    evidence="The report has 10 pages. The note has 2 pages.", decision="source"))["revision"]
+        self.go("citation", revision=v, quote="17 pages", source_quote="10 pages", origin="private")
+        first = self.go("trace", revision=v, count=1)
+        self.assertEqual(first["rows"][0]["same_line_citations"][0]["source_quote"], "10 pages")
+        self.assertEqual(first["rows"][0]["check"]["verdict"], "CONTRADICTED")
+        self.assertFalse(first["publication_authorized"])
+        self.assertFalse(first["ok"])
+        last = self.go("trace", revision=v, start=first["next_start"])
+        self.assertFalse(last["rows"][0]["same_line_citations"])
+        self.go("select", revision=v, generation=1, decision="test")
+        self.assertFalse(self.go("proof", revision=v, generation=2)["ok"])
+

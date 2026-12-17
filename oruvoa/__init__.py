@@ -103,11 +103,16 @@ def _run(db, req):
         item = readers.event(db, _required(req, "edition"), "edition")
         branch = _chain(db, item["revision"])
         return journal.hold(db, branch["versions"]) or readers.play(item, req)
-    rev = selected if op in ("handoff", "focus", "learning") and "revision" not in req else _required(req, "revision")
+    rev = selected if op in ("handoff", "focus", "learning", "trace") and "revision" not in req else _required(req, "revision")
     work = _chain(db, rev)
     versions = work["versions"]
-    if op in ("pitch", "focus", "learning"):
+    if op in ("pitch", "focus", "learning", "trace"):
         _engine("resume", work=work, window=[0, 0])
+        if op == "trace":
+            v = versions[-1]
+            report = WriteHubService(with_store=False).fact(
+                "verify", text=v["text"], evidence_text=_required(v, "evidence"))
+            return studio.trace(db, req, versions, report)
         if op == "pitch":
             return studio.pitch(db, req, versions[-1])
         if op == "learning":
@@ -227,7 +232,7 @@ def run(book, request):
         raise ValueError("Expected one request object")
     path = Path(book).resolve()
     write = request.get("op") not in ("handoff", "context", "method", "export", "deliver", "compare", "play",
-                                      "desk", "focus", "learning")
+                                      "desk", "focus", "learning", "trace")
     mode = "rwc" if request.get("op") == "open" else "rw" if write else "ro"
     with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")

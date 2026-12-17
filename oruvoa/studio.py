@@ -60,3 +60,32 @@ def learning(versions):
                         after=current["id"], verified=False)
     raise ValueError("No method attached to a change in the text")
 
+
+def trace(db, req, versions, report):
+    """Show suggested evidence separately from the author's own source anchors."""
+    if not isinstance(report.get("claims"), list) or report.get("status"):
+        raise ValueError("Verifier unavailable")
+    claims = report["claims"]
+    start, count = req.get("start", 0), req.get("count", 10)
+    if type(start) is not int or not 0 <= start <= len(claims) or type(count) is not int or count < 1:
+        raise ValueError("Invalid claim range")
+    state = context(db, versions)
+    text = versions[-1]["text"]
+    links = {}
+    for item in state["entries"]:
+        if item["kind"] == "citation" and item["current"]:
+            line = text.count("\n", 0, item["start"]) + 1
+            links.setdefault(line, []).append(item)
+    rows = []
+    for claim in claims[start:start+count]:
+        rows.append(dict(check=claim, same_line_citations=links.get(claim["line"], [])))
+    end = start + len(rows)
+    # This view never releases a draft or asserts that a human has verified it.
+    supported = (bool(claims) and report.get("passed") is True and
+                 report["counts"].get("SUPPORTED") == len(claims) and
+                 not report.get("needs_semantic_review") and not report.get("caveat_warnings"))
+    return dict(ok=bool(supported and not state["unresolved"]),
+                revision=versions[-1]["id"], scope="private_diagnostics",
+                publication_authorized=False, counts=report["counts"], total=len(claims),
+                next_start=end if end < len(claims) else None, rows=rows, issues=state["unresolved"])
+
