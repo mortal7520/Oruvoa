@@ -60,7 +60,8 @@
 
   // A Web Lock orders callbacks, but another renderer can still see a stale
   // localStorage cache. IndexedDB holds only a revision floor, never user data.
-  // A writer can be ahead if its predecessor closed during the final transaction.
+  // Reserve a revision before touching the draft. If the writer stops before
+  // finalizing it, no other tab may write from an older localStorage view.
   var revisionKey = STORAGE_KEY + ":revision";
   var ledger;
   function revisions() {
@@ -77,33 +78,46 @@
     return ledger;
   }
 
-  function revision(db, next) {
+  function revision(db, seen, finish) {
     return new Promise(function (resolve, reject) {
-      var tx = db.transaction("head", next ? "readwrite" : "readonly");
+      var tx = db.transaction("head", "readwrite");
       var store = tx.objectStore("head");
-      var request = next ? store.put(next, 1) : store.get(1);
-      tx.oncomplete = function () { resolve(request.result); };
+      var next = null;
+      if (finish) {
+        store.put(seen, 1);
+        store.delete("pending");
+      } else {
+        var request = store.getAll();
+        request.onsuccess = function () {
+          if (request.result.some(function (floor) { return seen < floor; })) return;
+          next = seen + 1;
+          store.delete("pending");
+          store.add(next, "pending");
+        };
+      }
+      tx.oncomplete = function () { resolve(next); };
       tx.onabort = reject;
     });
   }
 
   async function commitEdit(apply) {
     var db = await revisions();
-    var floor = Number(await revision(db)) || 0;
-    var seen = Number(localStorage.getItem(revisionKey)) || 0;
-    for (var i = 0; seen < floor; i++) {
+    for (var i = 0; ; i++) {
+      var seen = Number(localStorage.getItem(revisionKey)) || 0;
+      var next = await revision(db, seen, false);
+      if (next !== null) break;
       if (i === 8) throw new Error("Storage revision not visible");
       await new Promise(function (resume) { setTimeout(resume, 16); });
-      seen = Number(localStorage.getItem(revisionKey)) || 0;
     }
-    var next = seen + 1;
-    apply();
-    localStorage.setItem(revisionKey, String(next));
-    await revision(db, next);
+    try { apply(); }
+    finally { localStorage.setItem(revisionKey, String(next)); }
+    await revision(db, next, true);
   }
 
   function storeEdit(apply) {
     function failed() {
+      if (ledger) ledger.then(function (db) { db.close(); }, function () {});
+      ledger = null;
       unsafe = true;
       notice("未能保存。请先导出正文、复制笔记与材料再关闭。Save failed. Export and copy notes before closing.");
     }
@@ -183,19 +197,22 @@
   }
 
   var snapshotOwners = new Map();
-  function saveSnapshot(previous, next) {
+  function saveSnapshot(previous, next, removing) {
     var id = state.activeId;
+    var title = titleInput.value, text = editor.value;
     var value = next && JSON.parse(JSON.stringify(next));
     storeEdit(function () {
       var all = JSON.parse(localStorage.getItem(SNAP_KEY) || initialSnapshots);
       // A new snapshot follows the draft. An older note stays on its own version.
       var target = previous ? (snapshotOwners.get(JSON.parse(previous).id) || id) : (forks.get(id) || id);
       function matches(s) { return JSON.stringify(s) === previous; }
-      var rows = JSON.parse(localStorage.getItem(STORAGE_KEY) || initialScenes);
-      if (!rows.some(function (s) { return s.id === target; }) ||
-          (previous && forks.has(id) && target !== forks.get(id))) {
+      var slot = sceneSlot(id, title, text, false);
+      // Late feedback belongs to the snapshot even if the manuscript advanced.
+      // Adding or removing a version, however, can evict somebody else's work.
+      if (!slot.row || target !== slot.target || ((!previous || removing) && slot.conflict) ||
+          (removing && JSON.stringify(removing) !== previous)) {
         unsafe = true;
-        notice("稿件已改变。未写入或删除快照。请先导出，再刷新核对。Draft changed. Export before reloading.");
+        notice("稿件已改变。未写入或删除快照。请导出正文、复制笔记再刷新核对。Draft changed. Export and copy notes before reloading.");
         return;
       }
       var list = all[target] || [];
@@ -213,6 +230,12 @@
       all[target] = list.slice(0, 20);
       localStorage.setItem(SNAP_KEY, JSON.stringify(all));
       if (!previous) snapshotOwners.set(value.id, target);
+      if (removing) {
+        var shown = state.snapshots[id] || [];
+        var index = shown.indexOf(removing);
+        if (index >= 0) shown.splice(index, 1);
+        if (state.activeId === id) renderSnapshots();
+      }
     });
   }
 
@@ -432,10 +455,10 @@
       host.appendChild(window.WHPanels.makeCard("", "No snapshots yet", "Click Save to capture a local rollback point."));
       return;
     }
-    list.forEach(function (sn, idx) {
+    list.forEach(function (sn) {
       var card = window.WHPanels.makeCard("ok", sn.label, sn.chars + " chars", [
         { label: "Diff / Restore", onClick: function () { showDiff(0, editor.value.length, editor.value, sn.text, null, false, editor.value); } },
-        { label: "Delete", onClick: function () { list.splice(idx, 1); saveSnapshot(JSON.stringify(sn), null); renderSnapshots(); } }
+        { label: "Delete", onClick: function () { saveSnapshot(JSON.stringify(sn), null, sn); } }
       ]);
       var note = document.createElement("details");
       note.className = "evidence-box brief-field";
