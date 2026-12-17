@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3
 
 from writehub.surfaces.facade import WriteHubService
-from . import journal
+from . import journal, readers
 from .journal import required as _required
 
 
@@ -89,9 +89,28 @@ def _run(db, req):
         raise ValueError("Unsupported book")
     generation, selected = db.execute(
         "SELECT rowid, revision FROM selections ORDER BY rowid DESC LIMIT 1").fetchone()
+    if op == "outcome":
+        return readers.outcome(db, req)
+    if op == "react":
+        return _run(db, readers.reaction(db, req))
+    if op == "play":
+        item = readers.event(db, _required(req, "edition"), "edition")
+        branch = _chain(db, item["revision"])
+        return journal.hold(db, branch["versions"]) or readers.play(item, req)
     rev = selected if op == "handoff" and "revision" not in req else _required(req, "revision")
     work = _chain(db, rev)
     versions = work["versions"]
+    if op in ("compare", "blind"):
+        other = _required(req, "other")
+        right = _chain(db, other)
+        if op == "compare":
+            return readers.compare(versions[-1], right["versions"][-1])
+        question = _required(req, "question")
+        def excerpt(book, key, quote):
+            return journal.hold(db, book["versions"]) or _engine(
+                "sample", work=book, revision=key, quote=_required(req, quote), question=question)
+        return readers.blind(db, rev, other, excerpt(work, rev, "quote"),
+                             excerpt(right, other, "other_quote"))
     if op in ("observation", "question", "citation", "challenge", "pause", "resolve", "world",
               "lesson", "context"):
         _engine("resume", work=work, window=[0, 0])
@@ -158,7 +177,7 @@ def _run(db, req):
             if trial not in work["trials"]:
                 _note(db, "trials", trial)
         return sample
-    if op == "deliver":
+    if op in ("deliver", "edition"):
         if rev != selected or type(req.get("generation")) is not int or req["generation"] != generation:
             raise ValueError("Only the current selection can be delivered")
         held = journal.hold(db, versions)
@@ -169,7 +188,8 @@ def _run(db, req):
         result = _engine("compose", work=work, base=rev)
         if not result["ok"]:
             return dict(ok=False, release=result["release"], review=result["review"])
-        return dict(ok=True, release=result["release"], revision=rev, title=v["title"], text=v["text"])
+        draft = dict(ok=True, release=result["release"], revision=rev, title=v["title"], text=v["text"])
+        return readers.edition(db, req, draft) if op == "edition" else draft
     raise ValueError("Unknown operation")
 
 
@@ -178,7 +198,7 @@ def run(book, request):
     if not isinstance(request, dict):
         raise ValueError("Expected one request object")
     path = Path(book).resolve()
-    write = request.get("op") not in ("handoff", "context", "method", "export", "deliver")
+    write = request.get("op") not in ("handoff", "context", "method", "export", "deliver", "compare", "play")
     mode = "rwc" if request.get("op") == "open" else "rw" if write else "ro"
     with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
