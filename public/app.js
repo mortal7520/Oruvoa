@@ -125,6 +125,31 @@
     return "sc-" + Date.now() + "-" + Math.random().toString(36).slice(2);
   }
 
+  var CONFLICT_SUFFIX = " · 冲突副本";
+  function sceneSlot(id, oldTitle, oldText, added) {
+    var rows = JSON.parse(localStorage.getItem(STORAGE_KEY) || initialScenes);
+    var target = forks.get(id) || id;
+    var row = rows.find(function (s) { return s.id === target; });
+    var suffix = target === id ? "" : CONFLICT_SUFFIX;
+    var conflict = row ? (row.title !== oldTitle + suffix || row.text !== oldText) : !added;
+    return { rows: rows, target: target, row: row, suffix: suffix, conflict: conflict };
+  }
+
+  function saveSceneRow(slot, id, title, text, nextId) {
+    var target = slot.conflict ? (nextId || localId()) : slot.target;
+    var suffix = (slot.conflict || target !== id) ? CONFLICT_SUFFIX : "";
+    var row = (!slot.row || slot.conflict) ? { id: target } : slot.row;
+    if (!slot.row || slot.conflict) slot.rows.push(row);
+    row.title = title + suffix;
+    row.text = text;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(slot.rows));
+    if (slot.conflict) {
+      forks.set(id, target);
+      notice("两页修改了同一篇。已另存冲突副本，后续正文写入副本。刷新可看两份。Both drafts saved. Reload to compare.");
+    }
+    return target;
+  }
+
   function saveScenes(added) {
     var cur = state.scenes.find(function (s) { return s.id === state.activeId; });
     if (!cur || (!added && cur.title === titleInput.value && cur.text === editor.value)) return;
@@ -132,24 +157,9 @@
     var title = cur.title = titleInput.value;
     var text = cur.text = editor.value;
     storeEdit(function () {
-      var rows = JSON.parse(localStorage.getItem(STORAGE_KEY) || initialScenes);
-      var target = forks.get(id) || id;
-      var row = rows.find(function (s) { return s.id === target; });
-      var suffix = target === id ? "" : " · 冲突副本";
-      var conflict = row ? (row.title !== oldTitle + suffix || row.text !== oldText) : !added;
-      if (row && row.title === title + suffix && row.text === text) return;
-      if (conflict) {
-        target = localId();
-        suffix = " · 冲突副本";
-      }
-      if (!row || conflict) { row = { id: target }; rows.push(row); }
-      row.title = title + suffix;
-      row.text = text;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(rows));
-      if (conflict) {
-        forks.set(id, target);
-        notice("两页修改了同一篇。已另存冲突副本，后续正文写入副本。刷新可看两份。Both drafts saved. Reload to compare.");
-      }
+      var slot = sceneSlot(id, oldTitle, oldText, added);
+      if (slot.row && slot.row.title === title + slot.suffix && slot.row.text === text) return;
+      saveSceneRow(slot, id, title, text);
     });
   }
 
@@ -298,26 +308,56 @@
   // A large source must not become part of every manuscript or snapshot save.
   function briefKey(id) { return STORAGE_KEY + ":brief:" + id; }
   function retainBrief() {
-    var scene = state.activeId;
+    var cur = state.scenes.find(function (s) { return s.id === state.activeId; });
+    if (!cur) return;
+    var scene = cur.id, title = cur.title, text = cur.text;
     var keep = $("rememberBrief").checked;
     var brief = readBriefInputs();
     delete brief.feedback_doc_id;
     var raw = keep ? JSON.stringify(brief) : null;
     storeEdit(function () {
       // A preceding queued keystroke may just have created a conflict copy.
-      var id = forks.get(scene) || scene, key = briefKey(id);
+      var slot = sceneSlot(scene, title, text, false);
+      var id = slot.target, key = briefKey(id);
       var stored = localStorage.getItem(key) || null;
       if (id !== scene && !briefBase.has(id) &&
           briefBase.get(scene) === (localStorage.getItem(briefKey(scene)) || null)) {
         briefBase.set(id, null);
       }
       if (stored !== briefBase.get(id)) {
-        if (state.activeId === scene) $("rememberBrief").checked = false;
+        if (state.activeId === scene) {
+          $("rememberBrief").checked = false;
+          $("briefStorage").textContent = "";
+        }
         notice("另一页已更改或清除材料。本页未覆盖，请复制所需内容后刷新。Brief changed. Copy your notes before reloading.");
         return;
       }
+      if (!keep && stored === null) {
+        if (state.activeId === scene) $("briefStorage").textContent = "";
+        return;
+      }
+      if (slot.conflict && !keep) {
+        if (state.activeId === scene) {
+          $("rememberBrief").checked = false;
+          $("briefStorage").textContent = "";
+        }
+        notice("另一页已更改稿件。原稿材料未清除，请刷新核对。Draft changed. Saved brief kept; reload to compare.");
+        return;
+      }
+      if (slot.conflict) {
+        id = localId();
+        key = briefKey(id);
+      }
       if (keep) localStorage.setItem(key, raw);
       else localStorage.removeItem(key);
+      if (slot.conflict) {
+        try {
+          saveSceneRow(slot, scene, title, text, id);
+        } catch (err) {
+          localStorage.removeItem(key);
+          throw err;
+        }
+      }
       briefBase.set(id, raw);
       if (state.activeId === scene) $("briefStorage").textContent = keep ? "取消勾选可清除本机副本 / Uncheck to forget." : "";
     });
@@ -325,13 +365,13 @@
 
   function bindBriefInvalidation() {
     $("rememberBrief").addEventListener("change", retainBrief);
-    var bump = function () {
-      state.briefRev = (state.briefRev || 0) + 1;
-      if ($("rememberBrief").checked) retainBrief();
-    };
     SCENE_BRIEF_FIELDS.forEach(function (f) {
       var el = $(f.id);
       if (!el) return;
+      var bump = function () {
+        state.briefRev = (state.briefRev || 0) + 1;
+        if (f.key !== "feedback_doc_id" && $("rememberBrief").checked) retainBrief();
+      };
       el.addEventListener("input", bump);
       el.addEventListener("change", bump);
     });
