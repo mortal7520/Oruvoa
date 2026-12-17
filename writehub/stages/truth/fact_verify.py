@@ -354,18 +354,18 @@ def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
     rows = [row for part in parts if (row := count(part))]
     if len(rows) < 2:
         return None
+    # Only a definite conflict can end the scan. An unresolved clause must
+    # neither hide a later conflict nor be promoted by an implicit subject.
     issue = None
     for part in _CLAUSE_COMMA.split(claim):
         item = count(part)
         if not item:
             # A verbatim date or measure already has its own source clause.
             if part.strip() not in parts and _has_real_num(part):
-                return "unknown"
+                issue = "unknown"
             continue
         head, obj, value = item
         peers = [row for row in rows if row[1][0] == obj[0]]
-        if not peers:
-            return "unknown"
         names = {target for _, target, _ in peers if len(target) > 1}
         values = set()
         for i, (key, target, n) in enumerate(peers):
@@ -376,13 +376,12 @@ def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
                 if not (i and actor and actor != head and peers[0][0].startswith(actor)):
                     continue
                 # The second quantity is explicit. Its subject is not.
-                issue = "partial"
+                issue = issue or "partial"
             values.add(n)
-        if len(values) != 1:
-            return "unknown"
-        if value not in values:
-            # Denying one quantity says nothing about a different denied quantity.
-            return "unknown" if _NEG_RE.search(head) else "conflict"
+        if len(values) != 1 or (value not in values and _NEG_RE.search(head)):
+            issue = "unknown"
+        elif value not in values:
+            return "conflict"
     return issue
 
 

@@ -61,6 +61,18 @@ class TestFactBinding(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertEqual(verify_claims(text, source)["counts"][verdict], 1)
 
+    def test_an_unresolved_clause_cannot_hide_a_conflict(self):
+        for evidence, left, right in [
+            ("2025年，美术馆借出11幅油画，收回4幅。", "在2025年", "美术馆借出4幅油画"),
+            ("美术馆没有借出11幅油画，收回4幅。", "美术馆没有借出4幅油画", "收回11幅"),
+            ("书库调入8箱书，发出3箱。", "或许有2项", "书库调入3箱书"),
+        ]:
+            for text in (left + "，" + right, right + "，" + left):
+                with self.subTest(text=text):
+                    self.assertEqual(verify_claims(text, evidence)["counts"]["CONTRADICTED"], 1)
+        report = verify_claims("在2025年，美术馆收回4幅油画。", "2025年，美术馆借出11幅油画，收回4幅。")
+        self.assertEqual(report["counts"]["UNVERIFIED"], 1)
+
     def test_different_denied_counts_are_not_mutually_exclusive(self):
         for neg in ("没有", "未"):
             text = f"美术馆{neg}借出4幅油画。"
