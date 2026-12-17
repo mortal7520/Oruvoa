@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -435,6 +436,14 @@ def _zh_record_aligned(head: str, features: Sequence[str], ev_sent: str) -> bool
     return len(ev_parts) >= 2 and _zh_head_aligned(head, ev_parts[0]) and all(f in ev_parts[1:] for f in features)
 
 
+def _bare_fields(nums: Sequence[Mapping[str, Any]]) -> Tuple[str, ...]:
+    """Match printed integers without rounding away leading zeros or reusing a field."""
+    return tuple(
+        field for n in nums if not n["unit"] and n["dim"] == "count"
+        and (field := n["raw"].replace(",", "")).isdigit()
+    )
+
+
 def _has_bare_id_unsupported_tokens(
     seg: str,
     c_toks: Set[str],
@@ -443,6 +452,13 @@ def _has_bare_id_unsupported_tokens(
 ) -> bool:
     if _same_clause_wording(seg, best["text"]) or not c_nums:
         return False
+    if (len(c_nums) > 1 or len(best["nums"]) > 1) and re.search(r"[A-Za-z]", seg) and not _TRANSITION_NUM_RE.search(seg):
+        wanted, available = _bare_fields(c_nums), _bare_fields(best["nums"])
+        if wanted and available:
+            if Counter(wanted) - Counter(available):
+                return True
+            if wanted != available and _NUM_RE.sub("#", seg) == _NUM_RE.sub("#", best["text"]):
+                return True
     if not all(cn.get("embedded_id") for cn in c_nums):
         return False
     return bool(c_toks - best["tokens"])
@@ -612,7 +628,12 @@ def verify_claims(
                 exact_sent = 1 if _same_clause_wording(sent, card["sentence"]) else 0
                 exact_text = 1 if _same_clause_wording(seg, card["text"]) else 0
                 aligned = 1 if (zh_rec is not None and ov >= 0.25 and _zh_record_aligned(zh_rec[0], zh_rec[1], card["sentence"])) else 0
-                cand_key = (exact_sent, aligned, exact_text, ov)
+                # Among equally relevant records, prefer the one carrying the
+                # entire printed tuple. Never source the fields independently.
+                same_record = len(c_nums) > 1 and len(c_nums) == len(card["nums"]) and all(
+                    cn["raw"] == en["raw"] for cn, en in zip(c_nums, card["nums"])
+                )
+                cand_key = (exact_sent, aligned, exact_text, ov, same_record)
                 if cand_key > best_key:
                     best_key, best_score, best = cand_key, ov, card
             if best is None or best_score < 0.25:
@@ -660,7 +681,8 @@ def verify_claims(
                 elif zh_rec is not None and not _zh_record_aligned(zh_rec[0], zh_rec[1], best["sentence"]):
                     verdict, reason = "UNVERIFIED", f"Chinese numeric-head feature is not literally aligned within the same evidence sentence as {best['card_id']} (L{best['line']})."
                 elif _has_bare_id_unsupported_tokens(seg, c_toks, c_nums, best):
-                    verdict, reason = "UNVERIFIED", f"Identifier-only match cannot support additional terms absent from {best['card_id']} (L{best['line']})."
+                    pair_issue, needs_review = "unknown", True
+                    verdict, reason = "UNVERIFIED", f"Identifier or associated fields not established by {best['card_id']} (L{best['line']})."
                 elif _has_only_num_unit_overlap(seg, c_toks, c_nums, best):
                     verdict, reason = "UNVERIFIED", f"Quantity-unit-only match cannot support additional terms absent from {best['card_id']} (L{best['line']})."
                 elif zh_prefaced_issue == "subject":

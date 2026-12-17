@@ -70,6 +70,34 @@ class TestFactBinding(unittest.TestCase):
             self.assertTrue(result["needs_semantic_review"])
             self.assertTrue(verify_claims(source, source)["passed"])
 
+    def test_requested_pair_needs_one_source_row_in_either_order(self):
+        rows = ["The 1 m switched cable is 959149.", "The 2 m switched cable is 959150."]
+        for evidence in (" ".join(rows), " ".join(reversed(rows))):
+            for length, number in [(1, "959149"), (2, "959150")]:
+                for text in (f"Could you quote the {length} m switched cable (part {number})?",
+                             f"The {length} m switched cable is {number}."):
+                    with self.subTest(text=text, evidence=evidence):
+                        self.assertTrue(verify_claims(text, evidence)["passed"])
+                        wrong = text.replace(number, "959150" if length == 1 else "959149")
+                        self.assertFalse(verify_claims(wrong, evidence)["passed"])
+
+    def test_exact_codes_and_measured_values(self):
+        source = "The 60 s timer uses 08123."
+        self.assertTrue(verify_claims("The 1 minute timer uses 08123.", source)["passed"])
+        for code in ("08124", "8123"):
+            self.assertFalse(verify_claims(f"The 1 minute timer uses {code}.", source)["passed"])
+        self.assertTrue(verify_claims("The team met 24 readers in 2024.",
+                                     "During 2024 the team met 24 readers.")["passed"])
+
+    def test_each_field_is_bound_once(self):
+        with patch("writehub.connectors.local_gpu.call_local_llm") as model:
+            for text in ("Use 18 sleeves for kit 17.", "Use 17 sleeves for kit 17."):
+                result = verify_claims(text, "Use 17 sleeves for kit 18.", use_local_llm=True)
+                self.assertFalse(result["passed"])
+            model.assert_not_called()
+        self.assertTrue(verify_claims("The team counted 1,230 steps in 4 minutes.",
+                                     "The team counted 1230 steps in 4 minutes.")["passed"])
+
     def test_no_model_upgrade_of_missing_action(self):
         with patch("writehub.connectors.local_gpu.call_local_llm") as model:
             report = verify_claims("编辑改写了3段。", "编辑删去3段，保留了1段。", use_local_llm=True)
