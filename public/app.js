@@ -155,7 +155,7 @@
     return "sc-" + Date.now() + "-" + Math.random().toString(36).slice(2);
   }
 
-  var CONFLICT_SUFFIX = " · 冲突副本";
+  var CONFLICT_SUFFIX = " / 冲突副本";
   function sceneSlot(id, oldTitle, oldText, added) {
     var rows = JSON.parse(localStorage.getItem(STORAGE_KEY) || initialScenes);
     var target = forks.get(id) || id;
@@ -770,7 +770,7 @@
       var generation = nextRequestGen("results");
       window.WHPanels.clear(resultsHost);
       if (!passage.trim()) {
-        resultsHost.appendChild(window.WHPanels.makeCard("warn", "Select a passage · 选中试读片段",
+        resultsHost.appendChild(window.WHPanels.makeCard("warn", "Select a passage / 选中试读片段",
           "Stop where you want a first impression.\n请在正文里选到你想听听读者想法的地方。"));
         return;
       }
