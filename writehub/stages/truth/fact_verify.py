@@ -354,52 +354,63 @@ def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
     rows = [row for part in parts if (row := count(part))]
     if len(rows) < 2:
         return None
-    # Only a definite conflict can end the scan. An unresolved clause must
-    # neither hide a later conflict nor be promoted by an implicit subject.
-    issue = None
+    # A directly attributed count can stand on its own. Scope and polarity
+    # require the whole claim. A prefix never establishes who acted.
+    issues = set()
+    bound = False
     for part in _CLAUSE_COMMA.split(claim):
         part = part.strip()
         item = count(part)
         if not item:
-            # Compare a separate qualifier only with its own uniquely named
-            # slot. Keep the unit and sign, so conversions are not conflicts.
             if part not in parts and _has_real_num(part):
-                def slot(s: str) -> str:
-                    return re.sub(r"\d+(?:\.\d+)?", "#", s)
-
-                matches = [p for p in parts if slot(p) == slot(part)]
-                if len(matches) == 1 and not _NEG_RE.search(part):
-                    lhs, rhs = _parse_nums(part), _parse_nums(matches[0])
-                    if len(lhs) == len(rhs) == 1 and lhs[0]["val"] != rhs[0]["val"]:
-                        return "conflict"
-                issue = "unknown"
+                # Compare literal years or named rates only. An inequality
+                # or an approximation is not an assertion of exact equality.
+                exact = re.fullmatch(r"(?:\d{4}年|[\u4e00-\u9fff]*[比率]\s*\d+(?:\.\d+)?[%％])", part)
+                slot = re.sub(r"\d+(?:\.\d+)?", "#", part)
+                matches = [p for p in parts if re.sub(r"\d+(?:\.\d+)?", "#", p) == slot]
+                if exact and len(matches) == 1 and not _NEG_RE.search(part):
+                    if _parse_nums(part)[0]["val"] != _parse_nums(matches[0])[0]["val"]:
+                        issues.add("scope")
+                else:
+                    issues.add("unknown")
             continue
         head, obj, value = item
         peers = [row for row in rows if row[1][0] == obj[0]]
         names = {target for _, target, _ in peers if len(target) > 1}
         values = set()
         inferred = False
+        opposite = False
         for i, (key, target, n) in enumerate(peers):
             if target != obj and not (target == obj[0] and names == {obj}):
                 continue
             if key != head:
                 if (n == value and _NEG_RE.sub("", key) == _NEG_RE.sub("", head)
-                        and bool(_NEG_RE.search(key)) != bool(_NEG_RE.search(head))):
-                    return "conflict"
+                        and len(_NEG_RE.findall(key)) + len(_NEG_RE.findall(head)) == 1):
+                    opposite = True
+                    continue
                 actor = head.removesuffix(key)
                 if not (i and actor and actor != head and peers[0][0].startswith(actor)):
                     continue
                 # The second quantity is explicit. Its subject is not.
                 inferred = True
-                issue = issue or "partial"
             values.add(n)
-        if len(values) != 1 or (value not in values and _NEG_RE.search(head)):
-            issue = "unknown"
-        elif value not in values and inferred:
-            issue = "conditional"
+        if opposite:
+            issues.add("unknown" if values else "polarity")
+        elif len(values) != 1 or (value not in values and _NEG_RE.search(head)):
+            issues.add("unknown")
+        elif inferred:
+            issues.add("partial" if value in values else "conditional")
         elif value not in values:
             return "conflict"
-    return issue
+        else:
+            bound = True
+    if not issues:
+        return None
+    if issues == {"polarity"} or (bound and issues == {"scope"}):
+        return "conflict"
+    if issues == {"partial"}:
+        return "partial"
+    return "conditional" if issues == {"conditional"} else "unknown"
 
 
 def _zh_numeric_record_claim(seg: str, sent: str, is_cont: bool, has_real_nums: bool) -> Optional[Tuple[str, Tuple[str, ...]]]:
@@ -473,10 +484,14 @@ def _has_bare_id_unsupported_tokens(
         if wanted and available:
             if Counter(wanted) - Counter(available):
                 return True
-            if (wanted != available and _NUM_RE.sub("#", seg) == _NUM_RE.sub("#", best["text"])
-                    and not (len(wanted) == len(available) == 2 and
-                             re.search(r"\b\d+\s+and\s+\d+\b", seg, re.I))):
-                return True
+            if wanted != available and _NUM_RE.sub("#", seg) == _NUM_RE.sub("#", best["text"]):
+                # Only a plural subject enumerating the two IDs themselves.
+                # A pair in the predicate can assign values in source order.
+                return not (
+                    len(wanted) == len(available) == len(c_nums) == len(best["nums"]) == 2
+                    and not re.search(r"\brespectively\b", seg, re.I)
+                    and re.match(rf"^[A-Za-z]+s\s+{wanted[0]}\s+and\s+{wanted[1]}\s+[A-Za-z]", seg, re.I)
+                )
     if not all(cn.get("embedded_id") for cn in c_nums):
         return False
     return bool(c_toks - best["tokens"])
@@ -674,7 +689,7 @@ def verify_claims(
                     verdict, reason = "CONTRADICTED", f"Conflicting quantity, qualifier or polarity in {best['card_id']} (L{best['line']})."
                 elif pair_issue == "conditional":
                     needs_review = True
-                    verdict, reason = "CONTRADICTED", f"The action and quantity conflict in {best['card_id']} only if the unstated subject is the same. Verify attribution."
+                    verdict, reason = "UNVERIFIED", f"The action has a different count in {best['card_id']}. Check the unstated subject before attribution."
                 elif pair_issue == "unknown" or (pair_issue == "partial" and (
                     len(c_nums) != 1 or _NEG_RE.search(seg) or _NEG_RE.search(best["sentence"])
                 )):

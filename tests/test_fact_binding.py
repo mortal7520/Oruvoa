@@ -10,12 +10,19 @@ class TestFactBinding(unittest.TestCase):
     def test_original_action_is_not_its_neighbour(self):
         evidence = "联合验收放行了 2 组说明错误的样本，拦截了 0 组"
         service = WriteHubService(with_store=False)
-        for name, verdict in [("放行", "SUPPORTED"), ("拦截", "CONTRADICTED"), ("封存", "UNVERIFIED")]:
+        # The actor of the second action is implicit. A mismatch blocks
+        # distribution even when the subject cannot be established.
+        for name, verdict in [("放行", "SUPPORTED"), ("拦截", "UNVERIFIED"), ("封存", "UNVERIFIED")]:
             text = "联合验收" + name + "了 2 组说明错误的样本"
             report = service.fact("verify", text=text, evidence_text=evidence)
             self.assertEqual(report["claims"][0]["verdict"], verdict)
             self.assertEqual(report["claims"][0]["evidence_quote"], evidence)
             self.assertEqual(report["ok"], verdict == "SUPPORTED")
+            if name == "拦截":
+                self.assertTrue(report["needs_semantic_review"])
+                self.assertIn("different count", report["claims"][0]["reason"])
+                explicit = evidence.replace("，", "，联合验收")
+                self.assertEqual(verify_claims(text, explicit)["counts"]["CONTRADICTED"], 1)
             for strict in (False, True):
                 audit = service.audit(text, "editorial_wechat", locale="zh-CN", evidence_text=evidence,
                                       strict_review=strict, use_oss=False)
@@ -26,7 +33,11 @@ class TestFactBinding(unittest.TestCase):
         for source in ("美术馆借出11幅油画，收回4幅。", "美术馆收回4幅油画，借出11幅。"):
             for action, count in [("借出", 4), ("收回", 11)]:
                 text = f"美术馆{action}{count}幅油画。"
-                self.assertEqual(verify_claims(text, source)["counts"]["CONTRADICTED"], 1)
+                report = verify_claims(text, source)
+                self.assertFalse(report["passed"])
+                implicit = not source.startswith("美术馆" + action)
+                self.assertEqual(report["counts"]["UNVERIFIED" if implicit else "CONTRADICTED"], 1)
+                self.assertEqual(report["needs_semantic_review"], implicit)
             self.assertTrue(verify_claims(source, source)["passed"])
             for text in ("美术馆售出11幅油画。", "画廊借出11幅油画。", "美术馆借出11幅素描。"):
                 self.assertEqual(verify_claims(text, source)["counts"]["UNVERIFIED"], 1)
@@ -130,6 +141,32 @@ class TestFactBinding(unittest.TestCase):
             report = verify_claims(text, source)
             self.assertFalse(report["passed"])
             self.assertTrue(report["claims"][0]["needs_semantic_review"])
+            self.assertEqual(report["counts"]["UNVERIFIED"], 1)
+
+    def test_unresolved_attribution_or_scope_is_not_disproof(self):
+        for claim, source in [
+            ("2024年，编辑改写了3段。", "2025年，编辑删去3段，保留了1段。"),
+            ("编辑删去3段，占比超过20%。", "编辑删去3段，保留了1段，占比超过36%。"),
+            ("美术馆并非没有借出11幅油画。", "美术馆借出11幅油画，收回4幅。"),
+            ("2024年，美术馆没有借出11幅油画。", "2025年，美术馆借出11幅油画，收回4幅。"),
+            ("2024年，张三卖了3个苹果。", "2025年，张三丰买了3个苹果，卖了2个。"),
+        ]:
+            with self.subTest(claim=claim):
+                report = verify_claims(claim, source)
+                self.assertFalse(report["passed"])
+                self.assertEqual(report["counts"]["CONTRADICTED"], 0)
+                self.assertTrue(report["needs_semantic_review"])
+
+    def test_ordered_fields_and_unrelated_pairs_are_not_enumerations(self):
+        for claim, source in [
+            ("Wins and losses are 18 and 17.", "Wins and losses are 17 and 18."),
+            ("Team 18 defeated Team 17 with ratios 1.5 and 2.5.",
+             "Team 17 defeated Team 18 with ratios 1.5 and 2.5."),
+            ("Kits 18 and 17 arrived first and last respectively.",
+             "Kits 17 and 18 arrived first and last respectively."),
+        ]:
+            self.assertFalse(verify_claims(claim, source)["passed"])
+            self.assertTrue(verify_claims(source, source)["passed"])
 
     def test_integer_display_and_unordered_pair(self):
         for text, source in [("The team met 24 readers in 2024.", "During 2024 the team met 24.0 readers."),
