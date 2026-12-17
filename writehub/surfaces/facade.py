@@ -614,7 +614,7 @@ class WriteHubService:
                 return result
             versions = result["work"]["versions"]
             draft = versions[-1]
-            audit = self.audit(draft["text"], spec.get("domain_id") or "everyday_bilingual",
+            audit = self.audit(draft["text"], draft.get("domain_id") or "everyday_bilingual",
                                assignment_prompt=draft["brief"], evidence_text=draft["evidence"],
                                strict_review=True, use_oss=False)
             result["review"] = {k: audit.get(k) for k in (

@@ -21,6 +21,10 @@ description: 用 WriteHub 从一份中英文委托创作作品或接手续写，
 
 已有作品时先使用 {"op":"resume"} 作为请求，附 --book FILE 且省略 --edition。只读相关版本。用 compose、title、base 和 edit 续写，base 取刚读到的 head，保留 --book FILE，不再重传正文。用 {"op":"reply","revision":"读过的版本号","source":"model","quote":"原句","reaction":"读者原话"} 和 --book FILE --save-as NEW_FILE 记录来信。source 依实际情况选 model、self 或 human。付费、转发或真人反应须有独立真实依据。还原用 restore、base、revision 和 decision 写出新文件。
 
+长稿用 resume 的 window 取一段。先取 [0,0] 了解长度，再按零起算、左闭右开的字符位置读取。局部结果不会交出全文和证据，核证时回到原始材料。不要把局部位置当成全文位置。
+
+接到新委托时在 compose 中写新 brief，按需改 title、domain_id。保留旧稿也可以做决定。只在 edit 给 decision，不给 before 或 after，就能记录为何拒绝一条意见。保留的方法可以放在 edit.method 的 practice 和 exception 中。只写可分享的操作和失效条件，避开私人原文与读者身份。需要复用时用 {"op":"method","revision":"保留方法的版本号"} 取出。换题后先判断是否适用。
+
 从 MCP 调用时用 wh_editorial，action=work，将同一请求作为 spec 传入。旧稿传 spec.work，需电子书时指定 render=true。保护私有返回值。
 
 ## 最后看一遍读者会读到的东西

@@ -57,3 +57,26 @@ class AuthorWorkTest(unittest.TestCase):
             self.run_work("compose", **spec, trial=dict(quote="One.", question="Why?"))
         with self.assertRaises(ValueError):
             self.run_work("compose", **spec, edit=dict(before="x+2", after="x+3", decision="Mistake"))
+
+    def test_transfer_keeps_brief_and_only_exports_chosen_method(self):
+        phrase = "Two chairs."
+        initial = self.run_work("compose", title="First", brief="original", text=phrase + " Private.",
+                                domain_id="fiction_novel", trial=dict(quote=phrase, question="Who sits here?"))
+        method = dict(practice="Try silence", exception="When instructions are needed")
+        updated = self.run_work("compose", work=initial["work"], base=initial["head"], title="Second",
+                                brief="for a different audience", edit=dict(decision="Keep silence", method=method))
+        book = updated["work"]
+        original = self.run_work("resume", work=book, revision=initial["head"])
+        self.assertEqual(original["current"]["title"], "First")
+        self.assertEqual(original["trials"][0]["end"], len(phrase))
+        window = self.run_work("resume", work=book, window=[0, len(phrase)])
+        self.assertEqual(window["excerpt"], phrase)
+        self.assertEqual(window["title"], "Second")
+        self.assertEqual(window["brief"], "for a different audience")
+        self.assertNotIn("Private.", str(window))
+        self.assertEqual(self.run_work("method", work=book, revision=updated["head"]),
+                         dict(ok=True, method=method))
+        self.assertEqual(self.run_work("resume", work=book)["trials"], [])
+        restored = self.run_work("restore", work=book, base=updated["head"],
+                                 revision=initial["head"], decision="go back")
+        self.assertEqual(restored["work"]["versions"][-1]["brief"], "original")
