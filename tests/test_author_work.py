@@ -12,6 +12,22 @@ class AuthorWorkTest(unittest.TestCase):
     def run_work(self, op, **kw):
         return self.service.editorial("work", spec=dict(op=op, **kw))
 
+    def test_confined_transport_uses_plain_author_arguments(self):
+        def call(**args):
+            req = dict(jsonrpc="2.0", id=1, method="tools/call",
+                       params=dict(name="wh_editorial", arguments=dict(action="work", **args)))
+            return handle_jsonrpc_request(req, service=self.service, http_confined=True)
+
+        draft = dict(op="compose", title="A", text="One chair.", brief="Fiction")
+        self.assertIn("error", call(spec=draft))
+        response = call(**draft, out_path="untrusted", allow_live=True)
+        result = response["result"]["structuredContent"]
+        self.assertEqual(result, self.run_work(**draft))
+        original = call(op="resume", work=result["work"], window=[0, 3])
+        self.assertEqual(original["result"]["structuredContent"]["excerpt"], "One")
+        with self.assertRaises(ValueError):
+            self.service.editorial("work", spec=draft, **draft)
+
     def test_new_author_gets_current_draft_and_prior_readings_stay_put(self):
         first = self.run_work(
             "compose", title="渡口", brief="虚构，给晚归的人读。", domain_id="fiction_novel",

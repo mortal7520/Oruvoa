@@ -25,7 +25,7 @@ description: 用 WriteHub 从一份中英文委托创作作品或接手续写，
 
 接到新委托时在 compose 中写新 brief，按需改 title、domain_id。保留旧稿也可以做决定。只在 edit 给 decision，不给 before 或 after，就能记录为何拒绝一条意见。保留的方法可以放在 edit.method 的 practice 和 exception 中。只写可分享的操作和失效条件，避开私人原文与读者身份。需要复用时用 {"op":"method","revision":"保留方法的版本号"} 取出。换题后先判断是否适用。
 
-从 MCP 调用时用 wh_editorial，action=work，将同一请求作为 spec 传入。旧稿传 spec.work，需电子书时指定 render=true。保护私有返回值。
+从 MCP 调用时用 wh_editorial。将 action=work 与 op、title 等放在同一层，旧稿传 work，需电子书时指定 render=true。HTTP 的 /api/editorial 接受相同字段。不要套入通用 spec，HTTP 会过滤它。保护私有返回值。
 
 ## 最后看一遍读者会读到的东西
 

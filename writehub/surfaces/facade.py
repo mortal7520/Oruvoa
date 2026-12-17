@@ -608,7 +608,13 @@ class WriteHubService:
             return {"ok": True, "status": "module_detached", "module": "stages.craft"}
         act = (action or "playbook").strip().lower()
         if act == "work":
-            spec = kw.get("spec")
+            # HTTP deliberately strips the generic playbook spec. Accept
+            # ordinary work arguments on all transports, keeping the private
+            # CLI and stdio envelope compatible. Never forward request options
+            # to a renderer or to an audit.
+            if "spec" in kw and "op" in kw:
+                raise ValueError("Use one author request per call.")
+            spec = kw.get("spec", kw)
             result = author_work(spec)
             if spec["op"] not in ("compose", "sample"):
                 return result

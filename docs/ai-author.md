@@ -30,7 +30,7 @@ An AI with access to the engine can create a private UTF-8 request like this one
 }
 ```
 
-From a checkout with Python 3.10+, run `python -B -m writehub.cli editorial work --file request.json --edition local-edition`. Use a fresh directory. On Windows use UTF-8 files for multiline input. For MCP call `wh_editorial` with `action=work` and the object above as `spec`. Add `render=true` inside the spec for in-memory publication formats. HTTP accepts the same arguments at `/api/editorial`. These calls never receive the CLI output path.
+From a checkout with Python 3.10+, run `python -B -m writehub.cli editorial work --file request.json --edition local-edition`. Use a fresh directory. On Windows use UTF-8 files for multiline input. For MCP call `wh_editorial`. Add `"action":"work"` to the object above and pass its fields directly as arguments. POST the same object to `/api/editorial` for HTTP. Set `render` to true for in-memory publication formats. HTTP removes the generic `spec` argument and file paths. Keep reading material and feedback private.
 
 Open draft.txt or draft.epub. Only sample.txt is intended for blind reading. Keep private/work.json, private/review.json and private/changes.docx with the editor. The redline can reveal deleted material. A blocked result preserves the work and review, withholds the reader exports and returns a nonzero CLI status. Local drafts can still need semantic review. There is no permission to publish implicit in a successful operation.
 
