@@ -13,6 +13,8 @@ from writehub.surfaces.http_server import create_http_server
 from writehub.surfaces.mcp_server import handle_jsonrpc_request
 from writehub.cli import main as cli_main
 
+STUDIO_TITLE = "<title>Oruvoa Studio</title>"
+
 
 class TestSurfacesAndEvals(unittest.TestCase):
     def test_mcp_12_tools_and_resources(self) -> None:
@@ -22,7 +24,9 @@ class TestSurfacesAndEvals(unittest.TestCase):
         tools = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
         self.assertEqual(len(tools), 12)
         res = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "ui://writehub/studio.html"}})
-        self.assertIn("WriteHub", res["result"]["contents"][0]["text"])
+        studio = res["result"]["contents"][0]["text"]
+        self.assertIn("WriteHub", studio)
+        self.assertIn(STUDIO_TITLE, studio)
         call = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "wh_admin", "arguments": {"action": "profiles"}}})
         self.assertEqual(len(call["result"]["structuredContent"]["profiles"]), 12)
 
@@ -44,7 +48,9 @@ class TestSurfacesAndEvals(unittest.TestCase):
                 conn.request("GET", "/llms.txt")
                 self.assertEqual(conn.getresponse().status, 200)
                 conn.request("GET", "/")
-                self.assertIn(b"WriteHub v9.1 Studio", conn.getresponse().read())
+                homepage = conn.getresponse()
+                self.assertEqual(homepage.status, 200)
+                self.assertIn(STUDIO_TITLE.encode(), homepage.read())
 
                 body = json.dumps({"text": "值得注意的是，系统延时降至 12ms。", "domain_id": "tech_security_report", "use_oss": False})
                 conn.request("POST", "/api/lint", body=body, headers={"Content-Type": "application/json"})
