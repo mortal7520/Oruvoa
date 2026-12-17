@@ -115,3 +115,24 @@ class TestFactBinding(unittest.TestCase):
             report = verify_claims("编辑改写了3段。", "编辑删去3段，保留了1段。", use_local_llm=True)
             self.assertEqual(report["counts"]["UNVERIFIED"], 1)
             model.assert_not_called()
+
+    def test_qualifier_and_denial_mismatches_survive_pairing(self):
+        source = "2025年，美术馆借出11幅油画，收回4幅，占比36%。"
+        for text in ("2024年，美术馆借出11幅油画。", "美术馆借出11幅油画，占比50%。", "美术馆没有借出11幅油画。"):
+            with self.subTest(text=text):
+                self.assertEqual(verify_claims(text, source)["counts"]["CONTRADICTED"], 1)
+        for text in ("2025年，美术馆借出11幅油画。", "美术馆借出11幅油画，占比36%。"):
+            self.assertTrue(verify_claims(text, source)["passed"])
+
+    def test_implicit_actor_mismatch_always_requires_attribution_review(self):
+        for text, source in [("张三卖了3个苹果。", "张三丰买了3个苹果，卖了2个。"),
+                             ("中国拦截了10笔交易。", "中国银行放行了10笔交易，拦截了2笔。")]:
+            report = verify_claims(text, source)
+            self.assertFalse(report["passed"])
+            self.assertTrue(report["claims"][0]["needs_semantic_review"])
+
+    def test_integer_display_and_unordered_pair(self):
+        for text, source in [("The team met 24 readers in 2024.", "During 2024 the team met 24.0 readers."),
+                             ("Kits 18 and 17 passed inspection.", "Kits 17 and 18 passed inspection.")]:
+            for a, b in ((text, source), (source, text)):
+                self.assertTrue(verify_claims(a, b)["passed"])

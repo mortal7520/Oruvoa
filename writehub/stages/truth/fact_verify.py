@@ -358,28 +358,45 @@ def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
     # neither hide a later conflict nor be promoted by an implicit subject.
     issue = None
     for part in _CLAUSE_COMMA.split(claim):
+        part = part.strip()
         item = count(part)
         if not item:
-            # A verbatim date or measure already has its own source clause.
-            if part.strip() not in parts and _has_real_num(part):
+            # Compare a separate qualifier only with its own uniquely named
+            # slot. Keep the unit and sign, so conversions are not conflicts.
+            if part not in parts and _has_real_num(part):
+                def slot(s: str) -> str:
+                    return re.sub(r"\d+(?:\.\d+)?", "#", s)
+
+                matches = [p for p in parts if slot(p) == slot(part)]
+                if len(matches) == 1 and not _NEG_RE.search(part):
+                    lhs, rhs = _parse_nums(part), _parse_nums(matches[0])
+                    if len(lhs) == len(rhs) == 1 and lhs[0]["val"] != rhs[0]["val"]:
+                        return "conflict"
                 issue = "unknown"
             continue
         head, obj, value = item
         peers = [row for row in rows if row[1][0] == obj[0]]
         names = {target for _, target, _ in peers if len(target) > 1}
         values = set()
+        inferred = False
         for i, (key, target, n) in enumerate(peers):
             if target != obj and not (target == obj[0] and names == {obj}):
                 continue
             if key != head:
+                if (n == value and _NEG_RE.sub("", key) == _NEG_RE.sub("", head)
+                        and bool(_NEG_RE.search(key)) != bool(_NEG_RE.search(head))):
+                    return "conflict"
                 actor = head.removesuffix(key)
                 if not (i and actor and actor != head and peers[0][0].startswith(actor)):
                     continue
                 # The second quantity is explicit. Its subject is not.
+                inferred = True
                 issue = issue or "partial"
             values.add(n)
         if len(values) != 1 or (value not in values and _NEG_RE.search(head)):
             issue = "unknown"
+        elif value not in values and inferred:
+            issue = "conditional"
         elif value not in values:
             return "conflict"
     return issue
@@ -439,7 +456,7 @@ def _bare_fields(nums: Sequence[Mapping[str, Any]]) -> Tuple[str, ...]:
     """Match printed integers without rounding away leading zeros or reusing a field."""
     return tuple(
         field for n in nums if not n["unit"] and n["dim"] == "count"
-        and (field := n["raw"].replace(",", "")).isdigit()
+        and (field := re.sub(r"\.0+$", "", n["raw"].replace(",", ""))).isdigit()
     )
 
 
@@ -456,7 +473,9 @@ def _has_bare_id_unsupported_tokens(
         if wanted and available:
             if Counter(wanted) - Counter(available):
                 return True
-            if wanted != available and _NUM_RE.sub("#", seg) == _NUM_RE.sub("#", best["text"]):
+            if (wanted != available and _NUM_RE.sub("#", seg) == _NUM_RE.sub("#", best["text"])
+                    and not (len(wanted) == len(available) == 2 and
+                             re.search(r"\b\d+\s+and\s+\d+\b", seg, re.I))):
                 return True
     if not all(cn.get("embedded_id") for cn in c_nums):
         return False
@@ -652,7 +671,10 @@ def verify_claims(
                 if c_nums and not _same_clause_wording(sent, best["sentence"]):
                     pair_issue = _paired_count_issue(seg, best["sentence"])
                 if pair_issue == "conflict":
-                    verdict, reason = "CONTRADICTED", f"Count assigned to a different action in {best['card_id']} (L{best['line']})."
+                    verdict, reason = "CONTRADICTED", f"Conflicting quantity, qualifier or polarity in {best['card_id']} (L{best['line']})."
+                elif pair_issue == "conditional":
+                    needs_review = True
+                    verdict, reason = "CONTRADICTED", f"The action and quantity conflict in {best['card_id']} only if the unstated subject is the same. Verify attribution."
                 elif pair_issue == "unknown" or (pair_issue == "partial" and (
                     len(c_nums) != 1 or _NEG_RE.search(seg) or _NEG_RE.search(best["sentence"])
                 )):
