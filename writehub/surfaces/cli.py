@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import re
 import sqlite3
@@ -300,6 +301,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("intake"); p.add_argument("action", choices=list(INTAKE_ACTIONS)); _add_io(p); p.add_argument("--topic", default=""); p.add_argument("--intent", default="reply"); p.add_argument("--audience", default=""); p.add_argument("--locale", choices=list(SUPPORTED_LOCALES), default=None); p.add_argument("--platform", default=""); p.add_argument("--feedback-doc-id", default=""); p.add_argument("--no-outline", dest="include_outline", action="store_false", help="Prewrite without suggested sections"); p.add_argument("--recipe-id", default=""); p.add_argument("--evidence", default=""); p.add_argument("--prompt", default=""); p.add_argument("--exemplar", action="append", default=[]); p.add_argument("--live", action="store_true"); p.add_argument("--target-words", type=int, default=None)
     p = sub.add_parser("fact"); p.add_argument("action", choices=list(FACT_ACTIONS)); _add_io(p); p.add_argument("--evidence", default=""); p.add_argument("--prompt", default=""); p.add_argument("--base-dir", default="."); p.add_argument("--live-cite", action="store_true"); p.add_argument("--local-llm", action="store_true"); p.add_argument("--csv-path", default=""); p.add_argument("--bindings", default=""); p.add_argument("--summaries", default="")
     p = sub.add_parser("editorial"); p.add_argument("action", choices=list(EDITORIAL_ACTIONS)); _add_io(p); p.add_argument("--topic", default=""); p.add_argument("--playbook", default="amazon_prfaq"); p.add_argument("--persona", default="reviewer2"); p.add_argument("--target-words", type=int, default=None); p.add_argument("--draft-b", default=""); p.add_argument("--evidence", default=""); p.add_argument("--source-text", default=None); p.add_argument("--prompt", default=""); p.add_argument("--audience", default=""); p.add_argument("--locale", choices=list(SUPPORTED_LOCALES), default=None); p.add_argument("--platform", default=""); p.add_argument("--feedback-doc-id", default=""); p.add_argument("--no-outline", dest="include_outline", action="store_false", help="Prewrite without suggested sections"); p.add_argument("--exemplar", action="append", default=[]); p.add_argument("--model-family", default=""); p.add_argument("--nodes", default=""); p.add_argument("--edges", default=""); p.add_argument("--iterations", type=int, default=8); p.add_argument("--local-llm", action="store_true")
+    p.add_argument("--book", help="Private work JSON for editorial work")
+    p.add_argument("--edition", help="New local folder for compose. Keep private/ away from readers.")
+    p.add_argument("--save-as", help="Write a NEW private work file without replacing an existing file")
     p = sub.add_parser("narrative"); p.add_argument("action", choices=list(NARRATIVE_ACTIONS)); _add_io(p); p.add_argument("--platform", default="qidian"); p.add_argument("--chapter", type=int, default=1); p.add_argument("--name", default="Character"); p.add_argument("--pov", default=""); p.add_argument("--before", default=""); p.add_argument("--secrets", default=""); p.add_argument("--rule-changes", default="")
     p.add_argument("--canon-file", default=None, help="Opt-in canon JSON file for pov_firewall/propagation_debts; reads regular chNN.txt files from its sibling chapters/ directory.")
     p = sub.add_parser("capture"); p.add_argument("source"); p.add_argument("--kind", default="auto"); p.add_argument("--title", default=""); p.add_argument("--kb-dir", default=""); p.add_argument("--live", action="store_true"); p.add_argument("--json", action="store_true", default=True)
@@ -370,7 +374,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             _emit({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
             return 1
 
-    svc = WriteHubService(with_store=a.cmd not in ("bench", "manuscript"))
+    portable = a.cmd == "editorial" and a.action == "work"
+    svc = WriteHubService(with_store=not portable and a.cmd not in ("bench", "manuscript"))
     try:
         return _dispatch_cli(a, svc)
     except (OSError, ValueError, KeyError, PermissionError, TypeError, AttributeError, sqlite3.Error) as exc:
@@ -427,6 +432,47 @@ def _dispatch_cli(a: argparse.Namespace, svc: WriteHubService) -> int:
         res = svc.fact(a.action, text=txt, bib_text=txt, source_text=txt, rendered_text=txt, evidence_text=_read_or_text(a.evidence), assignment_prompt=_read_or_text(a.prompt), domain_id=a.domain, base_dir=a.base_dir, verify_live=a.live_cite, use_local_llm=a.local_llm, csv_path=a.csv_path, bindings=bindings, summaries=summaries)
         _emit(res); return 0 if res.get("passed", res.get("ok")) else 1
     if a.cmd == "editorial":
+        if a.action == "work":
+            spec = json.loads(_read_text(a.text, a.file))
+            if not isinstance(spec, dict):
+                raise ValueError("Expected a JSON object describing the operation.")
+            if a.book:
+                if "work" in spec:
+                    raise ValueError("Choose --book or inline work, not both.")
+                spec["work"] = json.loads(Path(a.book).read_text(encoding="utf-8-sig"))
+            if a.edition:
+                if spec.get("op") != "compose" or a.save_as:
+                    raise ValueError("--edition requires compose and cannot be combined with --save-as.")
+                spec["render"] = True
+            result = svc.editorial("work", spec=spec)
+            if a.edition and "work" in result:
+                folder = Path(a.edition)
+                folder.mkdir(mode=0o700)
+                private = folder / "private"
+                private.mkdir(mode=0o700)
+                work = result.pop("work")
+                (private / "work.json").write_text(json.dumps(work, ensure_ascii=False, indent=2), encoding="utf8")
+                (private / "review.json").write_text(json.dumps(result["review"], ensure_ascii=False, indent=2), encoding="utf8")
+                if result["ok"]:
+                    if "docx_base64" in result:
+                        (private / "changes.docx").write_bytes(base64.b64decode(result.pop("docx_base64")))
+                    (folder / "draft.epub").write_bytes(base64.b64decode(result.pop("epub_base64")))
+                    (folder / "draft.txt").write_bytes(work["versions"][-1]["text"].encode())
+                    if "sample" in result:
+                        sample = result.pop("sample")
+                        (folder / "sample.txt").write_bytes((sample["text"] + "\n\n" + sample["question"]).encode())
+                result["folder"] = str(folder)
+            if a.save_as:
+                if "work" not in result:
+                    raise ValueError("Only start, compose, reply, revise and restore create a work file.")
+                data = json.dumps(result.pop("work"), ensure_ascii=False, indent=2)
+                with Path(a.save_as).open("x", encoding="utf-8") as out:
+                    out.write(data + "\n")
+                result["saved_as"] = a.save_as
+            _emit(result)
+            return 0 if result.get("ok") and "status" not in result else 1
+        if a.book or a.save_as or a.edition:
+            raise ValueError("--book and --save-as require editorial work.")
         txt = "" if ((a.action in ("dfquad", "reader_check") or (a.action == "prewrite" and a.topic)) and a.text is None and not a.file) else _read_text(a.text, a.file)
         nodes = _load_json_arg(a.nodes) if a.nodes else ()
         edges = _load_json_arg(a.edges) if a.edges else ()

@@ -213,6 +213,7 @@
         "writehub/stages/craft/cn_lint.py",
         "writehub/stages/craft/cn_polish.py",
         "writehub/stages/craft/voice_span.py",
+        "writehub/stages/craft/work.py",
         "writehub/stages/craft/editorial.py",
         "writehub/stages/craft/dynamic_rubric.py",
         "writehub/stages/craft/evolve_rewrite.py",

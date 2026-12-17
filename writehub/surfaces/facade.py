@@ -31,6 +31,7 @@ from ..stages.craft.editorial import (
     run_hostile_review,
 )
 from ..stages.craft.evolve_rewrite import pareto_rank_candidates, run_gepa_evolution
+from ..stages.craft.work import author_work
 from ..stages.craft.voice_span import (
     apply_criticmarkup,
     audit_revision_integrity,
@@ -80,7 +81,7 @@ from ..stages.truth.provenance import audit_provenance_boundary, filter_evidence
 
 INTAKE_ACTIONS = ("capture", "recon", "work_study", "prewrite", "everyday", "recipes")
 FACT_ACTIONS = ("verify", "provenance", "cite", "load_retractions", "bind", "drift", "disagreement")
-EDITORIAL_ACTIONS = ("playbook", "de_spin", "dfquad", "hostile", "eq_slop", "prewrite", "compare", "dynamic_rubric", "reader_check")
+EDITORIAL_ACTIONS = ("work", "playbook", "de_spin", "dfquad", "hostile", "eq_slop", "prewrite", "compare", "dynamic_rubric", "reader_check")
 NARRATIVE_ACTIONS = ("golden3", "lorebook", "world_state", "craft_facts", "propagation_debts", "char_card", "ink", "pov_firewall", "arc_plan", "fountain_to_fdx", "fdx_to_fountain", "revision_pages")
 NARRATIVE_SECRET_VISIBILITIES = ("always", "detected", "exclude_when_detected", "never")
 KB_ACTIONS = ("query", "ingest", "reindex", "lint", "graph", "expand", "anchors", "bundle", "drift", "sync_anchor_wheel")
@@ -606,6 +607,30 @@ class WriteHubService:
         if not is_module_enabled("stages.craft"):
             return {"ok": True, "status": "module_detached", "module": "stages.craft"}
         act = (action or "playbook").strip().lower()
+        if act == "work":
+            spec = kw.get("spec")
+            result = author_work(spec)
+            if spec["op"] != "compose":
+                return result
+            versions = result["work"]["versions"]
+            draft = versions[-1]
+            audit = self.audit(draft["text"], spec.get("domain_id") or "everyday_bilingual",
+                               assignment_prompt=draft["brief"], evidence_text=draft["evidence"],
+                               strict_review=True, use_oss=False)
+            result["review"] = {k: audit.get(k) for k in (
+                "passed", "evidence_status", "blocking_count", "diagnostics", "review_summary")}
+            result["ok"] = audit.get("passed") is True
+            result["release"] = "local_draft_only" if result["ok"] else "blocked"
+            if not result["ok"]:
+                result.pop("sample", None)
+                return result
+            if spec.get("render") is True:
+                opts = dict(title=result["title"], author="AI", use_weavon=False)
+                result["epub_base64"] = self.publish("epub3", draft["text"], **opts)["epub_base64"]
+                if len(versions) > 1:
+                    result["docx_base64"] = self.publish(
+                        "redline", versions[-2]["text"], revised_text=draft["text"], **opts)["docx_base64"]
+            return result
         if act == "playbook":
             return run_editorial_playbook(kw.get("text", ""), kw.get("playbook", "amazon_prfaq"), spec=kw.get("spec"))
         if act == "de_spin":
