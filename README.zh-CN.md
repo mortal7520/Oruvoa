@@ -2,7 +2,7 @@
 
 <p align="center"><strong>你定方向和审美，AI 负责写作。</strong><br>Oruvoa 用 WriteHub 写作引擎保存每一稿、它的依据和读者的回信。</p>
 
-<p align="center"><a href="docs/ai-author.md">交给 AI 一份委托</a> / <a href="https://mortal7520.github.io/write-hub/">打开编辑器</a> / <a href="#快速开始">快速开始</a> / <a href="https://github.com/mortal7520/write-hub/releases/latest">版本</a> / <a href="LICENSE">MIT</a> / <a href="README.md">English</a></p>
+<p align="center"><a href="docs/ai-author.md">交给 AI 一份委托</a> / <a href="https://mortal7520.github.io/Oruvoa/">打开编辑器</a> / <a href="#快速开始">快速开始</a> / <a href="https://github.com/mortal7520/Oruvoa/releases/latest">版本</a> / <a href="LICENSE">MIT</a> / <a href="README.md">English</a></p>
 
 ## 为什么做 Oruvoa
 
@@ -48,7 +48,7 @@
 python -m writehub.cli polish --text "值得注意的是，文中的 [原始资料](https://example.org/) 可以直接下载。" --no-oss --json
 ```
 
-实测输出节选，版本 [ba11fe0](https://github.com/mortal7520/write-hub/tree/ba11fe0c7752a5bca6c0c4e5a0253a73dffc5d38)
+实测输出节选，版本 [ba11fe0](https://github.com/mortal7520/Oruvoa/tree/ba11fe0c7752a5bca6c0c4e5a0253a73dffc5d38)
 
 ```json
 {
@@ -111,8 +111,8 @@ flowchart LR
 仅需 **Python 3.10+**，无需安装任何 pip 运行时依赖。
 
 ```bash
-git clone https://github.com/mortal7520/write-hub.git
-cd write-hub
+git clone https://github.com/mortal7520/Oruvoa.git
+cd Oruvoa
 python -m writehub.cli fact verify --text "阅览室每天上午 9 点开放。" --evidence "阅览室每天上午 9 点开放。" --json
 ```
 
@@ -247,7 +247,7 @@ python -m writehub.cli gpu gepa \
       "args": ["-m", "writehub.cli", "mcp"],
       "env": {
         "PYTHONUTF8": "1",
-        "PYTHONPATH": "/path/to/write-hub"
+        "PYTHONPATH": "/path/to/Oruvoa"
       }
     }
   }
@@ -269,7 +269,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 - **基准口径说明**：`wh bench` 默认仅报告核心 lint 耗时（`measurement_scope: "core_lint_only"`，`use_oss=False`，短文档冷启动/热缓存/未见批次耗时），仅在显式传入 `--oss` 时附加外部 OSS lint 子进程耗时（`core_lint_and_oss_subprocesses`）。
 - **本地安全加固（`127.0.0.1:5292`）**：环回 `Host`、`Origin`、`Sec-Fetch-Site`、`application/json` CSRF 校验、CSP + `X-Frame-Options: DENY`、`<iframe sandbox="">` 零脚本预览、`/mcp` 与 `/api/*` 等价权限隔离，以及 `weavon`/`lychee`/`resvg`/`inklecate` 沙箱边界防护，详见 [SECURITY.md](SECURITY.md)。
-- **重构前归档**：v1-v6 历史版本完整保留在 [`archive/v6-monolith`](https://github.com/mortal7520/write-hub/tree/archive/v6-monolith)。
+- **重构前归档**：v1-v6 历史版本完整保留在 [`archive/v6-monolith`](https://github.com/mortal7520/Oruvoa/tree/archive/v6-monolith)。
 
 ## 写作工艺参考阅读笔记
 

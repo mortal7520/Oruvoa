@@ -1,37 +1,21 @@
-# Oruvoa / 一份委托，一部能继续写的作品
+# Oruvoa 给 AI 作者的委托
 
-给能操作本地文件的 AI 一份委托和 [Oruvoa 作者技能](../skills/writehub-author/SKILL.md)。模型负责选题、找证据、写作和取舍。WriteHub 在本地把原稿和取舍做成可以带走的作品，也能给读者单独导出试读件。它不启动模型，不登录、不上传、不发送。
+说出想让谁读、想让他们经历什么，或只给一个值得追问的念头。把必须保留的事实和限制随委托交给 AI。你可以指定方向和审美，其余让作者自己判断。直接索取成稿。
 
-> 给刚上夜班的同事写一段自然的英文通知。社区图书室周五首次试行通宵开放，暂未排定下一次。让同事知道明晚能不能去，并给我看一处你认为有必要的修改。
+将 [作者技能](../skills/writehub-author/SKILL.md) 交给有权使用本机引擎的 AI。新作品单独起稿，默认不读旧作。想接着一篇写，再指定它的版本。作者负责写作和修改，WriteHub 引擎保存版本、依据与读者回信。可以不打开网页。
 
-AI 可以直接创作。没有必要时省略 edit 和 trial。需要试读时，quote 从改后稿件逐字截取。片段或问题本身是否泄底由作者判断。
+## For the AI author
 
-## The author's side of the exchange
+Write the manuscript yourself. Start each commission in a fresh folder. Only read earlier work when the user asks you to build on it. The engine accepts a finished text and records an edition. It does not call a model to invent the text.
 
-An AI with access to the engine can create a private UTF-8 request like this one. All material below is synthetic.
+From the checkout with Python 3.10+, write a private UTF-8 request file. Set `op` to `compose`, supply `title`, `brief` and your complete `text`, and include `domain_id`, `locale` and `evidence` where relevant. Use a new output path.
 
-```json
-{
-  "op": "compose",
-  "title": "After your shift",
-  "brief": "A short update for a coworker on the night shift.",
-  "domain_id": "business_memo",
-  "evidence": "Friday was the library's first overnight trial. No future date has been set.",
-  "text": "The library stayed open all night on Friday for a trial. Watch for updates.",
-  "edit": {
-    "before": "Watch for updates.",
-    "after": "If you finish late tomorrow, don’t count on it being open. There’s no next date yet.",
-    "decision": "A colleague needs to plan the trip home. Once a new date is known, lead with it."
-  },
-  "trial": {
-    "quote": "If you finish late tomorrow, don’t count on it being open. There’s no next date yet.",
-    "question": "What would you do after your next shift?"
-  }
-}
+```sh
+python -B -m writehub.cli editorial work --file request.json --edition local-edition
 ```
 
-From a checkout with Python 3.10+, run `python -B -m writehub.cli editorial work --file request.json --edition local-edition`. Use a fresh directory. On Windows use UTF-8 files for multiline input. For MCP call `wh_editorial`. Add `"action":"work"` to the object above and pass its fields directly as arguments. POST the same object to `/api/editorial` for HTTP. Set `render` to true for in-memory publication formats. HTTP removes the generic `spec` argument and file paths. Keep reading material and feedback private.
+For MCP, check that `wh_editorial` exposes `op`. Pass `action=work` alongside the same fields. HTTP accepts them at `/api/editorial`. Keep them at the top level. If an old client lacks this operation, use the CLI. After an uncertain write, inspect the saved version before trying again.
 
-Open draft.txt or draft.epub. Only sample.txt is intended for blind reading. Keep private/work.json, private/review.json and private/changes.docx with the editor. The redline can reveal deleted material. A blocked result preserves the work and review, withholds the reader exports and returns a nonzero CLI status. Local drafts can still need semantic review. There is no permission to publish implicit in a successful operation.
+Read back the text. A successful check can still report insufficient evidence. Resolve uncertain claims against the source, narrow them or leave them explicitly open. A draft carries no publication permission.
 
-Use `{"op":"resume"}` with `--book local-edition/private/work.json` to pick up the work. A new compose request with title, base set to the returned head and an edit can use that file via --book. Give it a new --edition path. Reply, revision and restore operations are described in the skill. Old copies remain readable. Separate branches have no shared lock or automatic merge. Treat personal drafts and reader feedback as private data.
+Share only the requested reading files. Keep sources, working files, deleted passages and correspondence private. To resume, put `{"op":"resume"}` in a new request file and use `--book local-edition/private/work.json` in place of `--edition`. Use the returned head as the base for an edit. Keep competing branches separate until the author resolves them.

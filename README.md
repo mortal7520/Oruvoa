@@ -2,7 +2,7 @@
 
 <p align="center"><strong>You set the direction and choose what feels right. The AI writes.</strong><br>Oruvoa uses the WriteHub engine to keep each draft with its sources and reader feedback.</p>
 
-<p align="center"><a href="docs/ai-author.md">Give the AI a brief</a> / <a href="https://mortal7520.github.io/write-hub/">Editor</a> / <a href="#quick-start">Start</a> / <a href="https://github.com/mortal7520/write-hub/releases/latest">Releases</a> / <a href="LICENSE">MIT</a> / <a href="README.zh-CN.md">中文</a></p>
+<p align="center"><a href="docs/ai-author.md">Give the AI a brief</a> / <a href="https://mortal7520.github.io/Oruvoa/">Editor</a> / <a href="#quick-start">Start</a> / <a href="https://github.com/mortal7520/Oruvoa/releases/latest">Releases</a> / <a href="LICENSE">MIT</a> / <a href="README.zh-CN.md">中文</a></p>
 
 ## Why Oruvoa
 
@@ -48,7 +48,7 @@ Run this command at the root of the cloned repository. In this example, the Pyth
 python -m writehub.cli polish --text "值得注意的是，文中的 [原始资料](https://example.org/) 可以直接下载。" --no-oss --json
 ```
 
-Selected fields from a run at [ba11fe0](https://github.com/mortal7520/write-hub/tree/ba11fe0c7752a5bca6c0c4e5a0253a73dffc5d38)
+Selected fields from a run at [ba11fe0](https://github.com/mortal7520/Oruvoa/tree/ba11fe0c7752a5bca6c0c4e5a0253a73dffc5d38)
 
 ```json
 {
@@ -111,8 +111,8 @@ All external engines and sibling bridges are declared in [modules.json](modules.
 Requires **Python 3.10+** only (zero pip dependencies).
 
 ```bash
-git clone https://github.com/mortal7520/write-hub.git
-cd write-hub
+git clone https://github.com/mortal7520/Oruvoa.git
+cd Oruvoa
 python -m writehub.cli fact verify --text "The reading room opens at 9 am." --evidence "The reading room opens at 9 am." --json
 ```
 
@@ -250,7 +250,7 @@ No extra browser test framework is required to verify per-scene isolation in the
       "args": ["-m", "writehub.cli", "mcp"],
       "env": {
         "PYTHONUTF8": "1",
-        "PYTHONPATH": "/path/to/write-hub"
+        "PYTHONPATH": "/path/to/Oruvoa"
       }
     }
   }
@@ -272,7 +272,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 - **Benchmark Scope**: `wh bench` reports core lint timings only (`measurement_scope: "core_lint_only"`, `use_oss=False`, short-document cold/warm/unseen-batch timings) unless `--oss` is passed (`core_lint_and_oss_subprocesses`).
 - **Hardened Local HTTP (`127.0.0.1:5292`)**: Loopback `Host`, `Origin`, `Sec-Fetch-Site`, `application/json` CSRF guards, CSP + `X-Frame-Options: DENY`, sandboxed `<iframe sandbox="">` live preview, confined `/mcp` parity, and sandboxed `weavon`/`lychee`/`resvg`/`inklecate` invocations. See [SECURITY.md](SECURITY.md).
-- **Pre-Refactor Archive**: The earlier v1-v6 monolith is preserved immutably at [`archive/v6-monolith`](https://github.com/mortal7520/write-hub/tree/archive/v6-monolith).
+- **Pre-Refactor Archive**: The earlier v1-v6 monolith is preserved immutably at [`archive/v6-monolith`](https://github.com/mortal7520/Oruvoa/tree/archive/v6-monolith).
 
 ## Method Comparison & Craft Reading Notes
 
