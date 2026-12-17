@@ -223,9 +223,10 @@
       var target = previous ? (snapshotOwners.get(JSON.parse(previous).id) || id) : (forks.get(id) || id);
       function matches(s) { return JSON.stringify(s) === previous; }
       var slot = sceneSlot(id, title, text, false);
+      var ownerRow = target === slot.target ? slot.row : slot.rows.find(function (s) { return s.id === target; });
       // Late feedback belongs to the snapshot even if the manuscript advanced.
       // Adding or removing a version, however, can evict somebody else's work.
-      if (!slot.row || target !== slot.target || ((!previous || removing) && slot.conflict) ||
+      if (!ownerRow || ((!previous || removing) && (target !== slot.target || slot.conflict)) ||
           (removing && JSON.stringify(removing) !== previous)) {
         unsafe = true;
         notice("稿件已改变。未写入或删除快照。请导出正文、复制笔记再刷新核对。Draft changed. Export and copy notes before reloading.");
@@ -245,7 +246,11 @@
       }
       all[target] = list.slice(0, 20);
       localStorage.setItem(SNAP_KEY, JSON.stringify(all));
-      if (!previous) snapshotOwners.set(value.id, target);
+      if (!previous) {
+        snapshotOwners.set(value.id, target);
+        state.snapshots[id] = [value].concat(state.snapshots[id] || []).slice(0, 20);
+        if (state.activeId === id) renderSnapshots();
+      }
       if (removing) {
         var shown = state.snapshots[id] || [];
         var index = shown.indexOf(removing);
@@ -1151,13 +1156,9 @@
   });
   $("saveSnapBtn").addEventListener("click", function () {
     saveScenes();
-    var list = state.snapshots[state.activeId] || [];
     var now = new Date();
     var lbl = now.toTimeString().slice(0, 8);
-    list.unshift({ id: localId(), label: lbl, chars: editor.value.length, text: editor.value });
-    state.snapshots[state.activeId] = list.slice(0, 20);
-    saveSnapshot(null, list[0]);
-    renderSnapshots();
+    saveSnapshot(null, { id: localId(), label: lbl, chars: editor.value.length, text: editor.value });
   });
   $("exportMdBtn").addEventListener("click", function () {
     downloadText("# " + (titleInput.value || "Draft") + "\n\n" + (editor.value || ""), (titleInput.value || "draft") + ".md", "text/markdown;charset=utf-8");
