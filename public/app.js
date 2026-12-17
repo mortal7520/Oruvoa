@@ -297,7 +297,10 @@
       if (!canRender()) return null;
       var data = await resp.json();
       if (!canRender()) return null;
-      if (!resp.ok || (data && (data.error || (data.ok === false && path !== "/api/doctor" && path !== "/api/collab")))) {
+      // A completed, blocked audit carries diagnostics the writer still needs.
+      var blockedAudit = data && data.passed === false &&
+        ((path === "/api/audit" && data.lint) || (path === "/api/fact" && data.counts));
+      if (!resp.ok || (data && (data.error || (data.ok === false && !blockedAudit && path !== "/api/doctor" && path !== "/api/collab")))) {
         var hdr = "Error" + (resp.ok ? "" : " (" + resp.status + ")");
         renderApiError("err", hdr, (data && (data.error || data.status)) || resp.statusText);
         return null;
