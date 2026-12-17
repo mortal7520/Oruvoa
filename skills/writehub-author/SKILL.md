@@ -31,6 +31,10 @@ description: 用 WriteHub 从一份中英文委托创作作品或接手续写，
 
 ## 最后看一遍读者会读到的东西
 
+只在获得对读授权后，用 {"op":"methods"} 和 --book FILE 查看该作品各版主动保留的方法、例外和反馈来源。列表不含正文和回信，方法本身仍需检查隐私。反馈来源只表示有人或模型读过这一版，不能证明某个写法有效。为新读者试写一处采用与一处不采用的版本。若原判断不再成立，在本次 edit.decision 写明舍弃原因，不把旧方法带入新作。
+
+遇到 release=needs_review 时保留 private/work.json。按来源复核，必要时用 edit.evidence 补充原始记录，或用 edit.before 与 edit.after 改正正文，再交给新目录。不得通过清空证据获得导出。
+
 若 MCP 工具描述缺少 op，或明确返回 Unknown editorial action: work，改用上述新进程读取同一份请求。若只遇到超时或连接中断，先核实有没有生成版本，别重复写入。
 
 退出码为零或 evidence_status=checked 只表明检查执行过。逐项查看 review_summary、单条判断和 needs_semantic_review。遇到 insufficient_evidence、弃判或待核义，回到同一处原文核对主体、动作、时间、数值和单位。不同记录不能拼成一条依据。无法证实就改写、删去或明确标为待核。别把虚构当作事实承诺。真人来信和付费反馈不能仅凭 source 标签认定。

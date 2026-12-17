@@ -12,6 +12,39 @@ class AuthorWorkTest(unittest.TestCase):
     def run_work(self, op, **kw):
         return self.service.editorial("work", spec=dict(op=op, **kw))
 
+    def test_uncertain_evidence_keeps_only_private_work(self):
+        for text, evidence in [
+            ("The road is 1 km long.", "The road is 1 m long."),
+            ("这是一条路。", "门开了。"),
+        ]:
+            with self.subTest(text=text):
+                spec = dict(brief="Check", title="Q", text=text, evidence=evidence,
+                            domain_id="business_memo", render=True,
+                            trial=dict(quote=text, question="Meaning?"))
+                result = self.run_work("compose", **spec)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["release"], "needs_review")
+                self.assertFalse(result["review"]["passed"])
+                self.assertNotEqual(result["review"]["evidence_status"], "checked")
+                self.assertFalse(set(result).intersection({"sample", "epub_base64", "docx_base64"}))
+                self.assertEqual(result["work"]["versions"][0]["text"], text)
+                self.assertEqual(self.run_work("sample", work=result["work"], revision=result["head"],
+                                               **spec["trial"]), dict(ok=False, release="needs_review"))
+        good = "The road is 1 km long."
+        self.assertTrue(self.run_work("compose", text=good, evidence=good, brief="Check", title="Q")["ok"])
+
+    def test_methods_are_private_by_default_and_bound_to_revision(self):
+        method = dict(practice="Read aloud", exception="Diagrams")
+        first = self.run_work("compose", title="A", text="Private.", brief="Secret",
+                              edit=dict(method=method, decision="Do not share this."))
+        second = self.run_work("reply", work=first["work"], revision=first["head"],
+                               quote="Private.", reaction="No names", source="model")
+        self.assertEqual(self.run_work("methods", work=second["work"]), dict(ok=True, methods=[
+            dict(revision=first["head"], method=method, feedback_sources=["model"])]))
+        stale = self.run_work("reply", work=first["work"], revision=first["work"]["versions"][0]["id"],
+                              quote="Private.", reaction="Old", source="human")
+        self.assertEqual(self.run_work("methods", work=stale["work"])["methods"][0]["feedback_sources"], [])
+
     def test_confined_transport_uses_plain_author_arguments(self):
         def call(**args):
             req = dict(jsonrpc="2.0", id=1, method="tools/call",

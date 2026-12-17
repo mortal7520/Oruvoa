@@ -137,6 +137,17 @@ def author_work(spec: Any) -> dict:
     else:
         versions, feedback, trials = _load(spec.get("work"))
         head = versions[next(reversed(versions))]
+        if op == "methods":
+            # Only explicitly selected practices may leave a book. Feedback
+            # identifies versions to revisit, never proof of a better result.
+            sources: dict[str, set[str]] = {}
+            for reading in feedback:
+                sources.setdefault(reading["revision"], set()).add(reading["source"])
+            return dict(ok=True, methods=[
+                dict(revision=key, method=version["method"],
+                     feedback_sources=sorted(sources.get(key, ())))
+                for key, version in versions.items() if "method" in version
+            ])
         target = spec.get("base") if op == "revise" else spec.get("revision", head["id"] if op == "resume" else None)
         if not isinstance(target, str) or target not in versions:
             raise ValueError("Specify the revision returned by start or resume.")
@@ -189,6 +200,6 @@ def author_work(spec: Any) -> dict:
             head = _version(head["id"], brief, text, evidence, _text(spec.get("decision"), "decision"), meta)
             versions[head["id"]] = head
         else:
-            raise ValueError("Expected compose, start, resume, sample, reply, revise, method or restore.")
+            raise ValueError("Expected compose, start, resume, sample, reply, revise, method, methods or restore.")
     return dict(ok=True, head=head["id"], work={"format": "writehub.work/1",
                                              "versions": list(versions.values()), "feedback": feedback, "trials": trials})

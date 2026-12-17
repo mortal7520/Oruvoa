@@ -630,14 +630,29 @@ class WriteHubService:
             audit = self.audit(draft["text"], draft.get("domain_id") or "everyday_bilingual",
                                assignment_prompt=draft["brief"], evidence_text=draft["evidence"],
                                strict_review=True, use_oss=False)
+            # A private draft can survive an inconclusive check. Its reading
+            # copy and any excerpt must make the same decision about evidence.
+            summary = audit.get("review_summary") or {}
+            pending = bool(draft["evidence"].strip()) and (
+                summary.get("facts") != "matched_to_source" or summary.get("needs_semantic_review")
+            )
+            if audit.get("passed") is not True or summary.get("facts") == "contradicted":
+                release = "blocked"
+            elif pending:
+                release = "needs_review"
+            else:
+                release = "local_draft_only"
             if spec["op"] == "sample":
-                if audit.get("passed") is not True:
-                    return {"ok": False, "release": "blocked"}
+                if release != "local_draft_only":
+                    return {"ok": False, "release": release}
                 return result
             result["review"] = {k: audit.get(k) for k in (
                 "passed", "evidence_status", "blocking_count", "diagnostics", "review_summary")}
-            result["ok"] = audit.get("passed") is True
-            result["release"] = "local_draft_only" if result["ok"] else "blocked"
+            result["release"] = release
+            result["ok"] = release == "local_draft_only"
+            result["review"]["passed"] = result["ok"]
+            if pending:
+                result["review"]["evidence_status"] = summary.get("facts") or "insufficient_evidence"
             if not result["ok"]:
                 result.pop("sample", None)
                 return result
