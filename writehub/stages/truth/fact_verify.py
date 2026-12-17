@@ -334,7 +334,7 @@ def _zh_comma_parts(text: str) -> List[str]:
     return [p.strip() for p in re.split(r"，+", text or "") if p.strip()]
 
 
-def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
+def _paired_count_issue(claim: str, sentence: str, whole: str) -> Optional[str]:
     """A quantity in a neighbouring clause does not support a different action."""
     if not _CLAUSE_COMMA.search(sentence) or _same_clause_wording(claim, sentence):
         return None
@@ -354,15 +354,16 @@ def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
     rows = [row for part in parts if (row := count(part))]
     if len(rows) < 2:
         return None
-    # A directly attributed count can stand on its own. Scope and polarity
-    # require the whole claim. A prefix never establishes who acted.
+    # Compare actions locally, but keep qualifiers from the original sentence
+    # even when the splitter extracted them into a separate segment.
     issues = set()
     bound = False
-    for part in _CLAUSE_COMMA.split(claim):
+    local = {part.strip() for part in _CLAUSE_COMMA.split(claim)}
+    for part in _CLAUSE_COMMA.split(whole):
         part = part.strip()
         item = count(part)
         if not item:
-            if part not in parts and _has_real_num(part):
+            if part.removeprefix("在") not in parts and part not in parts and _has_real_num(part):
                 # Compare literal years or named rates only. An inequality
                 # or an approximation is not an assertion of exact equality.
                 exact = re.fullmatch(r"(?:\d{4}年|[\u4e00-\u9fff]*[比率]\s*\d+(?:\.\d+)?[%％])", part)
@@ -372,7 +373,9 @@ def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
                     if _parse_nums(part)[0]["val"] != _parse_nums(matches[0])[0]["val"]:
                         issues.add("scope")
                 else:
-                    issues.add("unknown")
+                    issues.add("unresolved_scope")
+            continue
+        if part not in local:
             continue
         head, obj, value = item
         peers = [row for row in rows if row[1][0] == obj[0]]
@@ -401,11 +404,13 @@ def _paired_count_issue(claim: str, sentence: str) -> Optional[str]:
         elif inferred:
             issues.add("partial" if value in values else "conditional")
         elif value not in values:
-            return "conflict"
+            issues.add("count")
         else:
             bound = True
     if not issues:
         return None
+    if "count" in issues:
+        return "unknown" if issues.intersection({"scope", "unresolved_scope"}) else "conflict"
     if issues == {"polarity"} or (bound and issues == {"scope"}):
         return "conflict"
     if issues == {"partial"}:
@@ -489,6 +494,7 @@ def _has_bare_id_unsupported_tokens(
                 # A pair in the predicate can assign values in source order.
                 return not (
                     len(wanted) == len(available) == len(c_nums) == len(best["nums"]) == 2
+                    and len(re.findall(r"\band\b", seg, re.I)) == 1
                     and not re.search(r"\brespectively\b", seg, re.I)
                     and re.match(rf"^[A-Za-z]+s\s+{wanted[0]}\s+and\s+{wanted[1]}\s+[A-Za-z]", seg, re.I)
                 )
@@ -684,7 +690,7 @@ def verify_claims(
                     num_checks = [_nums_match(cn, best["nums"], scoped_ratio_pool) for cn in c_nums] if c_nums else []
                 zh_prefaced_issue = _zh_prefaced_item_issue(seg, sent, prefaced_ctx, best)
                 if c_nums and not _same_clause_wording(sent, best["sentence"]):
-                    pair_issue = _paired_count_issue(seg, best["sentence"])
+                    pair_issue = _paired_count_issue(seg, best["sentence"], sent)
                 if pair_issue == "conflict":
                     verdict, reason = "CONTRADICTED", f"Conflicting quantity, qualifier or polarity in {best['card_id']} (L{best['line']})."
                 elif pair_issue == "conditional":

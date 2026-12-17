@@ -164,9 +164,20 @@ class TestFactBinding(unittest.TestCase):
              "Team 17 defeated Team 18 with ratios 1.5 and 2.5."),
             ("Kits 18 and 17 arrived first and last respectively.",
              "Kits 17 and 18 arrived first and last respectively."),
+            ("Servers 18 and 17 act as primary and standby.",
+             "Servers 17 and 18 act as primary and standby."),
         ]:
             self.assertFalse(verify_claims(claim, source)["passed"])
             self.assertTrue(verify_claims(source, source)["passed"])
+
+    def test_compare_counts_only_inside_the_recorded_period(self):
+        source = "2025年，美术馆借出11幅油画，收回4幅。"
+        for period in ("2024年", "第2季度", "2025年上半年", "2025年"):
+            for clauses in [(period, "美术馆借出4幅油画"), ("美术馆借出4幅油画", period)]:
+                result = verify_claims("，".join(clauses), source)
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["counts"]["CONTRADICTED"], int(period == "2025年"))
+                self.assertEqual(result["needs_semantic_review"], period != "2025年")
 
     def test_integer_display_and_unordered_pair(self):
         for text, source in [("The team met 24 readers in 2024.", "During 2024 the team met 24.0 readers."),
