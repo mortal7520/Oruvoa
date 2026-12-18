@@ -1,5 +1,14 @@
 # Changelog
 
+## Oruvoa on main
+
+- Study a reference without opening a book. Return to a passage by its source digest and position.
+- Reopen a private book at the chosen revision, with its alternate drafts, source excerpts and open questions. An older single-branch export now refuses a branch under an active hold.
+- Recover the question behind a blind response when it was recorded. Older responses with no recorded question stay unassigned.
+- Inspect a decision, compare evidence and prepare a local proof with the [AI author workflow](docs/ai-author.md). The reader files and the private review live in separate folders of the same private archive.
+
+The WriteHub engine retains the 9.1.0 identifier. Check the capabilities of a running client before handing off work.
+
 ## 9.1.0 (Localized Guidance, Deterministic Review Boundaries & Conservative Evidence-Gated Diagnostics)
 - **Localized Profile Guidance & Author Brief Scope**: Added `zh-CN` and `en-US` family guidance (`get_profile_guidance`, `resolve_locale`) in `writehub/kernel/profiles.py` and wired `--locale`, `--audience`, and `--platform` across `intake prewrite`, `audit`, `editorial reader_check`, HTTP `/api/*`, MCP tools, and Studio while keeping assignment goals, author context, and writer-supplied evidence (`pending_verification`) separated.
 - **Opt-In Prewrite Feedback & Rate Validation**: Added separate optional `prewrite --feedback-doc-id` requiring an explicit non-blank `--platform` to read up to 50 recent telemetry records for that doc/platform and emit noisy human retest questions only (never treated as evidence). Hardened `telemetry record` and `telemetry analyze` so `completion_rate` and `ctr` accept decimals in `[0, 1]` or explicit percent strings such as `"75%"` (rejecting bare out-of-range values like `75` into `ignored_invalid_metrics`) and report unweighted record means (`unweighted_record_mean`).

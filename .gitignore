@@ -13,6 +13,11 @@ build/
 *.sqlite-wal
 *.sqlite-shm
 *.db
+*.db-shm
+*.db-wal
+*.db-journal
+private/
+/local-edition/
 .env
 .env.*
 local/

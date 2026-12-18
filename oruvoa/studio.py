@@ -87,4 +87,3 @@ def trace(db, req, versions, report):
                 revision=versions[-1]["id"], scope="private_diagnostics",
                 publication_authorized=False, counts=report["counts"], total=len(claims),
                 next_start=end if end < len(claims) else None, rows=rows, issues=state["unresolved"])
-

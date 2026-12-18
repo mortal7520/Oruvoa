@@ -149,4 +149,3 @@ class Commission(unittest.TestCase):
         self.assertFalse(last["rows"][0]["same_line_citations"])
         self.go("select", revision=v, generation=1, decision="test")
         self.assertFalse(self.go("proof", revision=v, generation=2)["ok"])
-

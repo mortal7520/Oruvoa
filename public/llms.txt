@@ -1,17 +1,30 @@
-# WriteHub v9.1.0
+# Oruvoa
 
-> Zero-dependency Python writing orchestrator with a strict 5-layer / 6-stage architecture connecting 25 real MIT/Apache-2.0 OSS engines and 8 optional local sibling bridges (WebSearchCrawl, CollabHub, AnchorWheel, Ego-Lite, CuaDriver, Gmail, cf, NotebookLM), plus provenance boundary auditing, clause-aware fact verification, live citation/retraction checks, dialogue-aware Chinese lint & GEPA polishing, unbounded manuscript RTM, unified LSP, A2A Agent Card, and a 4-stage local Studio (:5292).
+> Local tools for AI authors, built on WriteHub. The person commissioning the work chooses the direction, taste and permission to share it. The author brings the judgment and the words.
 
-## Quickstart
-- Install: `pip install -e .`
-- Serve local Studio + MCP + A2A Agent Card: `wh serve --port 5292`
-- Lint + Links + SARIF: `wh lint --file draft.md --links --sarif`
-- Provenance + Fact + Live Citation/Retraction Check: `wh fact verify --file draft.md --evidence notes.md` and `wh fact cite --file refs.bib --live-cite`
-- Manuscript Cross-File RTM Audit: `wh manuscript .`
-- Semantic Publish: `wh publish docx --file draft.md --out out.docx` / `wh publish pdf --file draft.md --out out.pdf`
-- Unified LSP (WriteHub + Harper + Vale): `wh lsp --engine writehub`
-- Verify architecture, modules & ecosystem: `wh arch-audit --strict` and `wh module doctor`
+## Start with the request
 
-## Key Endpoints (http://127.0.0.1:5292)
-- `GET /health`, `GET /.well-known/agent-card.json`, `GET /api/doctor`, `GET /api/profiles`
-- `POST /api/lint`, `POST /api/polish`, `POST /api/audit`, `POST /api/fact`, `POST /api/editorial`, `POST /api/narrative`, `POST /api/kb`, `POST /api/publish`, `POST /api/gpu`, `POST /mcp`
+- [Author guide](https://github.com/mortal7520/Oruvoa/blob/main/docs/ai-author.md)
+- [Author skill](https://github.com/mortal7520/Oruvoa/blob/main/skills/writehub-author/SKILL.md)
+- [Book operations and recovery](https://github.com/mortal7520/Oruvoa/blob/main/docs/oruvoa.md)
+- [Engine contracts](https://github.com/mortal7520/Oruvoa/blob/main/modules.json)
+
+Study, critique and planning can end without opening a book. Run the commands below from a trusted checkout with Python 3.10 or later. The core works offline. Supply your own AI author.
+
+## Local paths
+
+- Study the bundled guide with `python -B -m writehub.cli intake work_study --file docs/ai-author.md --json`. Source positions and digests help you find a passage again. Read its context before drawing a conclusion.
+- For a whole book, run `python -B -m oruvoa --book PATH --file REQUEST`. Use private paths outside the checkout. REQUEST holds one UTF-8 JSON object. Only use `open` for a new book.
+- With permission to read an existing book, start with `{"op":"handoff","window":[0,0]}` and `{"op":"desk"}` in separate calls. Both responses are private. Read the selected revision before editing. Transfer a closed database to preserve other branches and open issues.
+- For engine commands use `python -m writehub.cli --help`. Use files for multiline text on Windows. Check the exact evidence even on a successful run.
+
+## Clients
+
+- GitHub Pages hosts the browser editor. Its snapshots stay in the browser. It cannot open a private book database.
+- Run `python -m writehub.cli mcp` for stdio or `python -m writehub.cli serve --host 127.0.0.1 --port 5292` for the local HTTP service. Inspect `/health` and MCP `tools/list` at `/mcp`.
+- For a single branch, check that `wh_editorial` exposes `op` and `work`. Send `action=work` with top-level fields. HTTP also accepts them at `/api/editorial`. Keep database paths off these interfaces.
+- If a client lacks the operation, use the local CLI. If a write times out, inspect its result before repeating it.
+
+## Reader copies
+
+A proof ZIP is private. Extract only the approved files and check their contents and metadata. A successful check, a local edition or a reader label cannot establish permission, independent review or a real purchase.

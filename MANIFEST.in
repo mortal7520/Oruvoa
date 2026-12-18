@@ -1,4 +1,7 @@
 include modules.json LICENSE README.md README.zh-CN.md AGENTS.md SECURITY.md CHANGELOG.md
+include assets/masthead-dark.svg assets/masthead-light.svg
+include docs/ai-author.md docs/oruvoa.md
+include skills/writehub-author/SKILL.md skills/writehub-author/agents/openai.yaml
 recursive-include packs *.json
 recursive-include public *
 recursive-include docs *.json
