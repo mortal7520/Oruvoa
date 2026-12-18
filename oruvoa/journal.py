@@ -163,12 +163,20 @@ def _desk_entries(db):
 def desk(db, selected, generation):
     """Private work-wide index. A reader can report on a branch long after selection."""
     entries = _desk_entries(db)
+    blinds = {e["id"]: e["question"] for e in entries if e["kind"] == "blind"}
+    linked = {e["target"]: dict(ticket=e["ticket"], side=e["side"], question=blinds[e["ticket"]])
+              for e in entries if e["kind"] == "blind_reply" and e["ticket"] in blinds}
+    def attach(entry, target):
+        info = linked.get(target)
+        return dict(entry, blind=dict(info)) if info else entry
     handled = {e["target"] for e in entries if e["kind"] == "response"}
-    inbox = [e for e in entries if e["kind"] in ("question", "outcome", "reading") and e["id"] not in handled]
+    inbox = [attach(e, e["id"]) if e["kind"] == "reading" else e
+             for e in entries if e["kind"] in ("question", "outcome", "reading") and e["id"] not in handled]
+    decisions = [attach(e, e["target"]) for e in entries if e["kind"] == "response"]
     return dict(ok=True, selected=selected, generation=generation, inbox=inbox,
                 branches=[dict(revision=r, parent=p, question=q) for r, p, q in db.execute(
                     "SELECT id,parent,question FROM revisions ORDER BY rowid")],
-                decisions=[e for e in entries if e["kind"] == "response"],
+                decisions=decisions,
                 editions=[dict(id=e["id"], revision=e["revision"], digest=e["digest"], format=e["format"])
                           for e in entries if e["kind"] == "edition"])
 

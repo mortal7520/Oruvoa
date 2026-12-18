@@ -98,7 +98,10 @@ def _run(db, req):
     if op == "outcome":
         return readers.outcome(db, req)
     if op == "react":
-        return _run(db, readers.reaction(db, req))
+        result = _run(db, readers.reaction(db, req))
+        journal.record(db, result["revision"], "blind_reply",
+                       target=result["id"], ticket=req["ticket"], side=req["side"])
+        return result
     if op == "play":
         item = readers.event(db, _required(req, "edition"), "edition")
         branch = _chain(db, item["revision"])
