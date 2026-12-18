@@ -155,7 +155,16 @@ python -B -m oruvoa --book book.db --file request.json
 
 ### 不生成稿件的接手检查
 
-没有作品时不调用 `open`。需要定位参照时，可把获准的短文本交给 `wh intake work_study --domain fiction_novel --exemplar "A01" --json`。这里的 A01 是测试标识。返回的 `source_role=exemplar` 只标明材料角色。无匹配也可以正常结束。含换行或私密内容勿放入命令行参数。
+没有作品时不调用 `open`。单份获准的 UTF-8 参照可用 `wh intake work_study --domain fiction_novel --file "参照 A.txt" --json`。多份按顺序重复 `--exemplar`，它优先于 `--text` 和 `--file`，也接受字面文本，须先确认路径存在。多行或私密内容用本地文件。命令行的 `work_study` 和 `recon` 无需打开 WriteHub 数据库。
+
+在 MCP 的 `wh_capture` 中使用 `action=work_study`，传 `text` 或字符串数组 `exemplars`，不传文件路径。搜索摘要只能提供线索，`recon` 读到正文才为该结果分配 `exemplar_index`。
+
+**什么值得带到下一次阅读？** 先说原文里能核实什么，再说自己的解释和什么会使它不成立。工具只给查找线索（`move_basis=pattern_hint`）。没有提示时仍可选出重要段落。范文的 `source_role=exemplar` 不能替新主张作证。
+
+接手者从获准的原处重读，对照 `sources` 中的文本摘要 `sha256`，再核原句。相同内容可以出自不同渠道，仍须核对出处。版本变了，即使原句还在也要重读上下文。旧版工具缺少这些字段时回到原文，勿凭相似摘录接续判断。
+
+- 文件按 UTF-8 去除起始 BOM，文本换行统一为 LF，保留其余空白。序号从 1 起，空参照不入表，后项沿用原序号。
+- `moves[].char_span` 按 Unicode 码点从 0 起算，不含终点，切片应等于 `quote`。自选片段可用已有的 `oruvoa.journal.locate(text, {"quote": 原句, "start": 起点})` 核对，重复出现时给出起点。
 
 已获准读取整本时，按需将下列对象逐个送给上面的 CLI。它们以只读模式打开已有库。只获准读片段时，使用该片段，勿打开整库。
 
@@ -187,6 +196,8 @@ python -B -m oruvoa --book book.db --file request.json
 参考[中文作家的创作谈](https://www.chinawriter.com.cn/n1/2022/0402/c405057-32390936.html)、[Sudowrite 的场景草拟](https://docs.sudowrite.com/using-sudowrite/1ow1qkGqof9rtcyGnrWUBS/scenes--draft/49p5MTVxTKkVFEC5rVUzpY)、[The Open Notebook 的报道编辑流程](https://www.theopennotebook.com/writers-guidelines/)和[英国政府对读者需求的界定](https://guidance.publishing.service.gov.uk/writing-to-gov-uk-standards/plan-manage-content/identify-user-needs/)。分别试验从材料转向创作、另起场景、保留事实出处和让收件人能采取行动。只参考方法，未引入这些服务或复用其文稿。
 
 借鉴 [OpenSpec 的探索方式](https://github.com/Fission-AI/OpenSpec/blob/3a369962f6b0345c59a553a38c7d1fe4ffe85aa0/docs/commands.md)（MIT），问题研究可以独立结束。[STORM](https://github.com/stanford-oval/storm/tree/fb951af7744dab086e34962e9bc6fe878e145f83)（MIT）把多视角取材与撰文分开。沿用 AI 作者、WriteHub 和已有检索入口，不引入新命令框架、模型账户或固定提纲。
+
+原句与位置配对参考 [W3C 文本标注规范（2017）](https://www.w3.org/TR/2017/REC-annotation-model-20170223/#text-quote-selector)和 [Hypothesis 的锚点核对](https://github.com/hypothesis/client/blob/1c9d82c8beed244d42cb2f685ae17fdf4824ad70/src/annotator/anchoring/html.ts)（主许可 BSD-2-Clause）。这里只处理纯文本，沿用 WriteHub 解析器与既有定位函数，不移植浏览器代码或模糊匹配。
 
 [novelWriter](https://github.com/saga-soft/novelWriter/tree/fb080fbb621ce927a9d7510cd7090840ca0545a2) 和 [Zettlr](https://github.com/Zettlr/Zettlr/tree/0d6f36fccba5e75342b89dbde712177e6186fc91) 均为 GPL-3.0，未引入编辑器或源码。已归档的 [diff-match-patch](https://github.com/google/diff-match-patch/tree/62f2e689f498f9c92dbc588c58750addec9b1654)（Apache-2.0）也未引入。沿用 SQLite、现有版本比较和 WriteHub 的排印、核对及修订输出。无新增运行依赖。
 

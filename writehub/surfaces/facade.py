@@ -512,12 +512,15 @@ class WriteHubService:
             return run_task_recon(
                 kw.get("topic") or kw.get("text", ""),
                 domain_id=kw.get("domain_id", "everyday_bilingual"),
-                exemplars=kw.get("exemplars") or (),
+                exemplars=kw.get("exemplars", ()),
                 allow_live=coerce_bool(kw.get("allow_live"), False),
                 limit=int(kw.get("limit", 5)),
             )
         if act == "work_study":
-            return extract_work_study_craft(kw.get("exemplars") or (), domain_id=kw.get("domain_id", "everyday_bilingual"))
+            references = kw.get("exemplars", ())
+            if isinstance(references, (list, tuple)) and not references:
+                references = (kw.get("text", ""),)
+            return extract_work_study_craft(references, domain_id=kw.get("domain_id", "everyday_bilingual"))
         if act == "prewrite":
             raw_fb_doc = kw.get("feedback_doc_id")
             if raw_fb_doc is not None and not isinstance(raw_fb_doc, str):

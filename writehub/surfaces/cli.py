@@ -374,8 +374,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             _emit({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
             return 1
 
-    portable = a.cmd == "editorial" and a.action == "work"
-    svc = WriteHubService(with_store=not portable and a.cmd not in ("bench", "manuscript"))
+    store_free = (
+        a.cmd in ("bench", "manuscript")
+        or (a.cmd == "editorial" and a.action == "work")
+        or (a.cmd == "intake" and a.action in ("work_study", "recon"))
+    )
+    svc = WriteHubService(with_store=not store_free)
     try:
         return _dispatch_cli(a, svc)
     except (OSError, ValueError, KeyError, PermissionError, TypeError, AttributeError, sqlite3.Error) as exc:

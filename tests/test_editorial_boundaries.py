@@ -1,4 +1,5 @@
 """Public source integrity, review coverage and optional prewrite sections."""
+import hashlib
 import json
 import tempfile
 import unittest
@@ -6,10 +7,11 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from writehub.connectors import ecosystem
+from writehub.kernel.contracts import normalize_evidence_items
 from writehub.kernel.store import WriteHubStore
 from writehub.stages.intake import capture, recon
 from writehub.stages.publish.telemetry import record_publish_telemetry
-from writehub.surfaces.cli import _build_parser, _dispatch_cli
+from writehub.surfaces.cli import _build_parser, _dispatch_cli, main
 from writehub.surfaces.facade import WriteHubService
 from writehub.surfaces.mcp_server import handle_jsonrpc_request
 
@@ -55,6 +57,17 @@ class TestPublicReader(unittest.TestCase):
             self.assertIn("--no-cache", argv)
             self.assertIn("--respect-robots", argv)
             self.assertEqual(argv[argv.index("--engine") + 1], "http")
+
+    def test_only_read_pages_join_the_reference_list(self):
+        hits = [{"url": URL + str(i), "exemplar_index": 1} for i in range(3)]
+        self.run_subprocess.side_effect = [response(status=429), response()]
+        with patch.object(recon, "search_web_wsc", return_value={"results": hits}):
+            result = recon.run_task_recon("A", exemplars=["", "B"], allow_live=True)
+        self.assertEqual([r.get("exemplar_index") for r in result["live_results"]], [None, 3, None])
+        self.assertEqual([s["exemplar_index"] for s in result["work_study"]["sources"]], [2, 3])
+        self.assertEqual(result["fetched_exemplars_count"], 2)
+        self.assertEqual(self.run_subprocess.call_count, 2)
+        self.assertNotIn("fetch", hits[0])
 
     def test_incomplete_and_restricted_sources_never_ingested_or_retried(self):
         for res in (
@@ -108,6 +121,59 @@ class TestPublicReader(unittest.TestCase):
              patch.object(capture, "run_subprocess", return_value={"status": "error"}):
             self.assertFalse(capture._extract_url("https://youtu.be/example")["ok"])
         self.run_subprocess.assert_not_called()
+
+
+class TestStudyWithoutManuscript(unittest.TestCase):
+    def setUp(self):
+        self.service = WriteHubService(with_store=False)
+
+    def test_file_text_and_exemplar_share_full_text_coordinates(self):
+        raw = "\r\n \r\n  🛰️ Z-9\r\n  A01 忽然 B02\r\n"
+        text = raw.replace("\r\n", "\n")
+        report = self.service.intake("work_study", domain_id="fiction_novel", text=raw)
+        with tempfile.TemporaryDirectory() as folder, patch("writehub.surfaces.facade.WriteHubStore") as store:
+            path = Path(folder) / "参照 A.txt"
+            path.write_bytes(raw.encode("utf-8-sig"))
+            for flag, value in (("--file", str(path)), ("--text", raw), ("--exemplar", str(path))):
+                args = ["intake", "work_study", "--domain", "fiction_novel", flag, value, "--json"]
+                with patch("writehub.surfaces.cli._emit") as emit:
+                    self.assertEqual(main(args), 0)
+                self.assertEqual(emit.call_args.args[0], report)
+            with patch("writehub.surfaces.cli._emit") as emit:
+                self.assertEqual(main(["intake", "recon", "--topic", "Q1", "--json"]), 0)
+            self.assertEqual(emit.call_args.args[0]["work_study"]["exemplar_count"], 0)
+            store.assert_not_called()
+            self.assertEqual(path.read_bytes(), raw.encode("utf-8-sig"))
+        self.assertEqual(report["sources"], [{"exemplar_index": 1, "length": len(text),
+                                              "sha256": hashlib.sha256(text.encode()).hexdigest()}])
+        move, = report["moves"]
+        start, end = move["char_span"]
+        self.assertEqual((move["line"], move["quote"], text[start:end]), (4, "忽然", "忽然"))
+        self.assertEqual(report["move_basis"], "pattern_hint")
+        self.assertFalse(normalize_evidence_items(report, report["sources"], report["moves"]))
+
+    def test_unknown_passages_retain_identity_without_becoming_cues(self):
+        def read(items):
+            return self.service.intake("work_study", text="忽然", exemplars=items, domain_id="fiction_novel")
+
+        report = read(["", "A-17", "B suddenly"])
+        self.assertEqual([s["exemplar_index"] for s in report["sources"]], [2, 3])
+        self.assertNotIn("A-17", str(report))
+        self.assertNotEqual(report["sources"][0]["sha256"], read(["A-18"])["sources"][0]["sha256"])
+        self.assertEqual([m["exemplar_index"] for m in report["moves"]], [3])
+        self.assertEqual(read([" "])["exemplar_count"], 0)
+
+    def test_protected_text_and_structured_records_are_not_excerpts(self):
+        data = recon.extract_work_study_craft(["42 `HIDDEN` ms. Record."], domain_id="editorial_wechat")
+        self.assertEqual([m["quote"] for m in data["moves"]], ["Record"])
+        self.assertNotIn("HIDDEN", str(data))
+        for action in ("work_study", "recon"):
+            bad = {"source_role": "evidence", "text": "HIDDEN 忽然"}
+            req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "wh_capture",
+                   "arguments": {"action": action, "topic": "A", "exemplars": [bad]}}}
+            reply = handle_jsonrpc_request(req, service=self.service, http_confined=True)
+            self.assertEqual(reply["error"]["code"], -32602)
+            self.assertNotIn("HIDDEN", str(reply))
 
 
 class TestReviewScope(unittest.TestCase):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
@@ -47,6 +48,17 @@ _CRAFT_CUES: Dict[str, Sequence[tuple[str, re.Pattern[str], str]]] = {
 }
 
 
+def _references(values: Sequence[str]) -> Sequence[str]:
+    """Keep caller slots intact. A record (including evidence metadata) is never prose."""
+    if isinstance(values, str):
+        return (values,)
+    if not isinstance(values, Sequence) or isinstance(values, (bytes, bytearray, memoryview)) or any(
+        not isinstance(s, str) for s in values
+    ):
+        raise ValueError("Expected exemplar text or an array of strings.")
+    return values
+
+
 def extract_work_study_craft(
     exemplars: Sequence[str],
     *,
@@ -59,15 +71,23 @@ def extract_work_study_craft(
     fam = str(prof["family"])
     cues = _CRAFT_CUES.get(fam, _CRAFT_CUES["everyday"])
 
-    texts = [str(x or "").strip() for x in exemplars if str(x or "").strip()]
+    sources: List[Dict[str, Any]] = []
     moves: List[Dict[str, Any]] = []
     sent_means: List[float] = []
     sent_cvs: List[float] = []
     para_means: List[float] = []
     dialogue_ratios: List[float] = []
 
-    for ex_idx, txt in enumerate(texts, 1):
+    for ex_idx, txt in enumerate(_references(exemplars), 1):
+        if not txt.strip():
+            continue
         ir = parse_document(txt)
+        # Use the parser's full LF text for both the identifier and the offsets.
+        # A reader can return to an unmarked passage even if no cue fired.
+        sources.append({
+            "exemplar_index": ex_idx, "length": len(ir.raw_text),
+            "sha256": hashlib.sha256(ir.raw_text.encode("utf-8")).hexdigest(),
+        })
         sent_means.append(float(ir.metrics["sentence_mean"]))
         sent_cvs.append(float(ir.metrics["sentence_cv"]))
         dialogue_ratios.append(float(ir.metrics.get("dialogue_ratio") or 0.0))
@@ -77,6 +97,8 @@ def extract_work_study_craft(
         for cue_id, rx, desc in cues:
             for m in rx.finditer(ir.masked_raw, ir.body_start):
                 s, e = m.start(), m.end()
+                if ir.is_protected(s, e):
+                    continue  # Whitespace in a pattern can bridge masked code.
                 ctx_s = max(ir.body_start, s - 24)
                 ctx_e = min(len(ir.raw_text), e + 36)
                 moves.append({
@@ -84,11 +106,12 @@ def extract_work_study_craft(
                     "move": cue_id,
                     "line": ir.offset_to_line(s),
                     "char_span": [s, e],
-                    "excerpt": ir.raw_text[ctx_s:ctx_e].replace("\n", " ").strip(),
+                    "quote": ir.raw_text[s:e],
+                    "excerpt": ir.masked_raw[ctx_s:ctx_e].replace("\n", " ").strip(),
                     "rationale": desc,
                 })
 
-    n = len(texts)
+    n = len(sources)
     calibration = {
         "exemplar_count": n,
         "sentence_mean_band": [round(min(sent_means), 1), round(max(sent_means), 1)] if sent_means else [],
@@ -102,6 +125,8 @@ def extract_work_study_craft(
         "evidence_isolation_note": "Exemplars calibrate craft and rhythm only, and their facts and numbers NEVER ground author claims.",
         "profile_id": prof["id"],
         "craft_family": fam,
+        "sources": sources,
+        "move_basis": "pattern_hint",
         "exemplar_count": n,
         "calibration_spec": calibration,
         "moves": moves,
@@ -126,13 +151,17 @@ def run_task_recon(
 
     prof = resolve_profile(domain_id)
     live_results: List[Dict[str, Any]] = []
-    fetched_texts: List[str] = list(exemplars)
+    fetched_texts = list(_references(exemplars))
     search_status = "offline_exemplars_only"
 
     if allow_live and t:
         sr = search_web_wsc(f"{t} {prof['label'].split('/')[0].strip()}", limit=limit)
         search_status = str(sr.get("status") or "unavailable")
-        live_results = list(sr.get("results") or ())
+        # A search hit is not a read. Only our own page reader can assign these fields.
+        live_results = [
+            {k: v for k, v in item.items() if k not in ("fetch", "exemplar_index")}
+            for item in sr.get("results") or () if isinstance(item, Mapping)
+        ]
         for item in live_results[: max(0, int(fetch_top_n))]:
             url = str(item.get("url") or "").strip()
             if url:
@@ -141,8 +170,10 @@ def run_task_recon(
                 except ValueError:
                     fr = {"ok": False, "status": "restricted"}
                 item["fetch"] = {k: v for k, v in fr.items() if k not in ("text", "url")}
-                if fr.get("ok") and fr.get("text"):
-                    fetched_texts.append(str(fr["text"]))
+                body = fr.get("text")
+                if fr.get("ok") and isinstance(body, str) and body.strip():
+                    fetched_texts.append(body)
+                    item["exemplar_index"] = len(fetched_texts)
 
     work_study = extract_work_study_craft(fetched_texts, domain_id=domain_id)
     return {
@@ -153,7 +184,7 @@ def run_task_recon(
         "profile_id": prof["id"],
         "live_search_status": search_status,
         "live_results": live_results,
-        "fetched_exemplars_count": len(fetched_texts),
+        "fetched_exemplars_count": work_study["exemplar_count"],
         "work_study": work_study,
     }
 
