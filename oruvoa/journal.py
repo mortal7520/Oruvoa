@@ -50,19 +50,52 @@ def world(version, rules):
     return result
 
 
+def _latest(entries, kind):
+    latest = {}
+    for index, item in enumerate(entries):
+        if item["kind"] == kind:
+            latest[item["revision"]] = (index, item)
+    return latest
+
+
+def inherit(entries, versions, kind):
+    latest = _latest(entries, kind)
+    return next((latest[ver["id"]][1] for ver in reversed(versions) if ver["id"] in latest), None)
+
+
+def _world_check(entries, versions):
+    latest = _latest(entries, "world")
+    v = versions[-1]
+    seen, nearest = -1, None
+    for ver in reversed(versions):
+        found = latest.get(ver["id"])
+        if not found or found[0] <= seen:
+            continue
+        seen = found[0]
+        result = dict(world(v, found[1]["rules"]), revision=ver["id"])
+        if not result["passed"]:
+            return result
+        if nearest is None:
+            nearest = result
+    return nearest
+
+
 def context(db, versions):
     entries = history(db, versions)
     closed = {e["target"] for e in entries if e["kind"] == "resolve"}
     unresolved = [e["id"] for e in entries if e["kind"] in ("challenge", "pause") and e["id"] not in closed]
     v = versions[-1]
-    rules = next((e["rules"] for e in reversed(entries) if e["kind"] == "world"), None)
-    check = world(v, rules) if rules else None
+    by_id = {ver["id"]: ver for ver in versions}
+    check = _world_check(entries, versions)
     for item in entries:
         if item["kind"] == "citation":
             item["current"] = (v["text"].startswith(item["quote"], item["start"]) and
                                v["evidence"].startswith(item["source_quote"], item["source_start"]))
+            item["evidence_changed"] = by_id[item["revision"]]["evidence"] != v["evidence"]
             if not item["current"] and item["id"] not in closed:
                 unresolved.append(item["id"])
+        elif item["kind"] == "pitch":
+            item["evidence_changed"] = by_id[item["revision"]]["evidence"] != v["evidence"]
     return dict(entries=entries, unresolved=unresolved, world=check)
 
 

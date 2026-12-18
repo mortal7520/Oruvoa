@@ -1,5 +1,5 @@
 """Private author views. Exact source positions are not semantic verdicts."""
-from .journal import context, locate, record, required
+from .journal import context, inherit, locate, record, required
 
 
 def pitch(db, req, version):
@@ -38,8 +38,7 @@ def focus(db, req, versions, generation, selected):
         again = text.find(term, hit + 1)
     end = min(start + size, len(text))
     state = context(db, versions)
-    angles = [e for e in state["entries"] if e["kind"] == "pitch"]
-    angle = angles[-1] if angles else None
+    angle = inherit(state["entries"], versions, "pitch")
     if angle:
         angle["current"] = all(v[a["field"]].startswith(a["quote"], a["start"])
                                for a in angle["anchors"])
