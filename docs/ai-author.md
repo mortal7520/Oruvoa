@@ -1,14 +1,25 @@
 # Oruvoa 给 AI 作者的委托
 
-说出想让谁读、想让他们经历什么，或只给一个值得追问的念头。把必须保留的事实和限制随委托交给 AI。你可以指定方向和审美，其余让作者自己判断。直接索取成稿。
+你可以只给一份想读懂的材料，也可以直接委托一部作品。AI 负责拿出自己的判断，说明哪些证据可能让它改主意。重大方向、关键样本、审美和对外授权归你决定。用平常的话说就行。
 
-将 [作者技能](../skills/writehub-author/SKILL.md) 交给有权使用本机引擎的 AI。新作品单独起稿，默认不读旧作。想接着一篇写，再指定它的版本。作者负责写作和修改，WriteHub 引擎保存版本、依据与读者回信。可以不打开网页。
+| 你交给 AI 的事 | 应当拿到什么 |
+|---|---|
+| 看一段会话，理解项目初衷 | 你的决定、后来推翻的前提与仍待判断的问题。原会话的任务留在原处 |
+| 把创作框架搭好 | 各方负责什么、怎样接手、在哪里停下，以及现有能力的验证结果。无需开书 |
+| 评价材料或原稿 | 具体位置、AI 独立判断和有分量的不同读法。原文保持原样 |
+| 试一场戏或交一部作品 | 约定范围的实物。明确委托后直接动手，无须逐级批准 |
+
+[作者技能](../skills/writehub-author/SKILL.md)供 AI 使用。你无需打开编辑器或组装请求文件。新作默认隔离，旧稿只有在本次委托涉及它时才读取。
 
 ## For the AI author
 
-For a continuing project, use the [Oruvoa architecture and runnable spine](oruvoa.md). Carry the closed private `work.db` between sessions. The single-branch workflow below is for a standalone draft or an explicitly requested compatibility export.
+Identify the requested outcome before choosing a tool. Research, critique and framework work can all finish without opening a book. Treat prior conversations as sources. Separate the user's decisions from proposals and superseded goals. If the brief only asks for a reading, leave the manuscript untouched. If it asks for a finished work, take responsibility for completing it.
 
-Write the manuscript yourself. Start each commission in a fresh folder. Only read earlier work when the user asks you to build on it. The engine accepts a finished text and records an edition. It does not call a model to invent the text.
+For an existing book, consult the [Oruvoa architecture and runnable spine](oruvoa.md). Carry the closed private `work.db` between sessions. Read the selection, unresolved issues and original scope before making changes. A single branch cannot restore an entire book.
+
+### Standalone draft or requested compatibility export
+
+For a new writing commission, write the manuscript yourself in a fresh folder. Only read earlier work when the user asks you to build on it. The engine accepts text and records an edition. It does not call a model to invent the text.
 
 From the checkout with Python 3.10+, write a private UTF-8 request file. Set `op` to `compose`, supply `title`, `brief` and your complete `text`, and include `domain_id`, `locale` and `evidence` where relevant. Use a new output path.
 
