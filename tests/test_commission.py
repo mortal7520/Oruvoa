@@ -20,6 +20,63 @@ class Commission(unittest.TestCase):
     def go(self, op, **kw):
         return run(self.book, dict(op=op, **kw))
 
+    def _branches(self):
+        original = self.go("focus", revision=self.rev)["window"]["excerpt"]
+
+        def child(parent, tag, source, before="TAG"):
+            edit = dict(before=before, after="TAG", decision=tag, evidence=source)
+            return self.go("draft", revision=parent, edit=edit)["revision"]
+
+        a = child(self.rev, "a", "SRC old", original)
+        b = child(a, "b", "SRC new")
+        return a, b, child(b, "c", "SRC old"), child(a, "sibling", "SRC old")
+
+    def test_late_parent_note_and_stable_quote_with_changed_context(self):
+        a, b, c, sibling = self._branches()
+        self.go("citation", revision=a, quote="TAG", source_quote="SRC", origin="probe")
+        for owner, turn in ((b, "first"), (b, "second"), (a, "late")):
+            self.go("pitch", revision=owner, anchors=[dict(field="evidence", quote="SRC")],
+                    reader="R", turn=turn, test="T", fallback="F")
+
+        for rev, turn, changed in ((a, "late", False), (b, "second", False),
+                                   (c, "second", True), (sibling, "late", False)):
+            angle = self.go("focus", revision=rev)["angle"]
+            self.assertEqual((angle["turn"], angle["current"], angle["evidence_changed"]), (turn, True, changed))
+            state = self.go("context", revision=rev)
+            cite, = [e for e in state["entries"] if e["kind"] == "citation"]
+            self.assertEqual((cite["current"], cite["evidence_changed"]), (True, rev == b))
+            self.assertEqual(state["unresolved"], [])
+        entries = self.go("context", revision=c)["entries"]
+        self.assertEqual([e["turn"] for e in entries if e["kind"] == "pitch"], ["first", "second", "late"])
+
+    def test_world_updates_on_a_branch_in_both_orders(self):
+        a, b, c, sibling = self._branches()
+
+        def update(rev, chapter):
+            self.go("world", revision=rev, pov_character="B", chapter_num=chapter,
+                    secrets=[dict(id="K", terms=["TAG"], known_by=["A"], revealed_in_chapter=3)])
+
+        def check(rev, origin, allowed):
+            state = self.go("context", revision=rev)["world"]
+            self.assertEqual((state["revision"], state["passed"]), (origin, allowed))
+            handoff = self.go("handoff", revision=rev, window=[0, 0])
+            self.assertIs(handoff["world_passed"], allowed)
+            self.assertIs(self.go("export", revision=rev)["ok"], allowed)
+
+        update(c, 3)
+        update(b, 1)
+        update(a, 4)
+        check(b, b, False)
+        check(c, b, False)
+        check(sibling, a, True)
+        update(b, 3)
+        check(c, c, True)
+        update(a, 1)
+        check(c, a, False)
+        update(c, 4)
+        check(c, c, True)
+        check(b, a, False)
+
     def test_focus_and_transfer(self):
         args = dict(reader="你", turn="门外", test="先看到谁", fallback="删去")
         with self.assertRaises(ValueError):

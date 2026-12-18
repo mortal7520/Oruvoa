@@ -85,7 +85,7 @@ flowchart TB
 | 发生了什么 | 沿哪条关系传递 | 现有边界 |
 |---|---|---|
 | 改写正文或换了依据 | `revisions` 记录父版本和新正文。引文同时匹配正文及证据的原文和位置 | 位置移动也会要求核对。没有自动改引文或自动证明同义 |
-| 改动早期情节 | 当前分支继承最近一次 `world` 设定，按视角和章节复查 | 能发现明示的提前知情，隐含动机与后续因果仍需逐场审读 |
+| 改动早期情节 | 沿当前分支用 `world` 复查视角、章节和后来补充的限制 | 能发现明示的提前知情，隐含动机与后续因果仍需逐场审读 |
 | 作者更换选稿 | `selections` 追加选择和理由，调用者带回最新 generation | 旧会话不能用过期代数改选或交稿。选回原版不会抹掉另一条路 |
 | 收到迟来的反对意见 | `notes` 指向读过的版本。处置另指向采取行动的版本 | 未处理的来信可留在收件箱。显式暂停和质疑必须有决定，子版的解决不改写祖先 |
 | 读者看到某一版 | `journal` 关联版次、内容摘要、来源与事件 | 本地版次号不证明曾对外投递。行为记录默认未核实，署名不证明身份 |
@@ -177,7 +177,15 @@ python -B -m oruvoa --book book.db --file request.json
 
 每次读取都是独立快照。若选稿或代数改变，先核实变动。只读接手不写入意见、不试生成读者包、不自动从最后一稿续写。
 
+**接手一项被新材料动摇的判断。** 假设同一份检测记录，参数名和位置不变，读取结果从 0 变为 1。原句能找到，原结论却可能需要撤回。先看选稿自己的判断，再查看旧版追加的反证。若只改变了无关附注，保留原判断。若关键条件已经变化，说明原判断还适用于哪里、哪部分需要重做。
+
+- `focus.angle` 优先取本版的选题判断。没有才沿父版回找，同版以最后一次为准。后来补在旧版的意见仍在 `context.entries` 中。
+- 对照 `focus.angle` 或 `context` 中的引文，`current` 只表示字面和位置吻合。`evidence_changed` 比较记录所属版与所查版的整份材料。两者可以同时为真。用各自的 `revision` 和 `focus` 读回两处上下文。无此字段的旧工具可用 `compare` 对照两版，必要时回看获准的原件。
+- 人物设定会影响读者交付。新写在本版的设定可以修正先前的设定。后来补在父版的限制也须检查，但不能消除子版的限制。多条检查中遇到阻断时，`context.world.revision` 指向触发阻断的设定所属版。全部通过时指向最近的设定版。核对时看所查版的正文和对应设定，勿把检查结果当成故事本身的因果判断。
+
 在 `1e31f5f` 上，未指定版本的 focus 会先报 `Missing revision`。带上有效版本才会看到 `Unknown operation`。因此跨版本读取先带 revision。确认旧版缺少此操作且允许读全稿时，用同一 revision 的完整 handoff 读取 current.evidence。空窗口不含这份依据。其他错误先查原因，不要换库或降级导出。
+
+**旧库可读，旧程序仍可能误放。** 用同一份关闭后的副本复验，`1e31f5f` 和 `14d4b47` 都能读回选稿，也都会在父版晚补宽松设定时放过子版的提前知情。`acdccef` 能指出触发限制的版本。回退时保留原件，旧程序只读副本。遇到多版设定且读不到 `world.revision`，在支持分支复核的版本中重新核实再交付。
 
 ## 从委托到作者样书
 
@@ -196,6 +204,8 @@ python -B -m oruvoa --book book.db --file request.json
 参考[中文作家的创作谈](https://www.chinawriter.com.cn/n1/2022/0402/c405057-32390936.html)、[Sudowrite 的场景草拟](https://docs.sudowrite.com/using-sudowrite/1ow1qkGqof9rtcyGnrWUBS/scenes--draft/49p5MTVxTKkVFEC5rVUzpY)、[The Open Notebook 的报道编辑流程](https://www.theopennotebook.com/writers-guidelines/)和[英国政府对读者需求的界定](https://guidance.publishing.service.gov.uk/writing-to-gov-uk-standards/plan-manage-content/identify-user-needs/)。分别试验从材料转向创作、另起场景、保留事实出处和让收件人能采取行动。只参考方法，未引入这些服务或复用其文稿。
 
 借鉴 [OpenSpec 的探索方式](https://github.com/Fission-AI/OpenSpec/blob/3a369962f6b0345c59a553a38c7d1fe4ffe85aa0/docs/commands.md)（MIT），问题研究可以独立结束。[STORM](https://github.com/stanford-oval/storm/tree/fb951af7744dab086e34962e9bc6fe878e145f83)（MIT）把多视角取材与撰文分开。沿用 AI 作者、WriteHub 和已有检索入口，不引入新命令框架、模型账户或固定提纲。
+
+区分原句和材料版次参考 [W3C 的资源状态](https://www.w3.org/TR/2017/REC-annotation-model-20170223/#states)。选题继承借鉴 [EditorConfig 0.17.2](https://spec.editorconfig.org/#file-processing) 和 [Python 实现](https://github.com/editorconfig/editorconfig-core-py/blob/2dc9ef6e88f70add3ed8be7038f32f6d45a27fcb/editorconfig/handler.py)（该文件为简化 BSD 许可）中就近取值的做法。涉及交付风险时仍检查后补的限制。仅复用已有版本链，不引入配置解析器。
 
 原句与位置配对参考 [W3C 文本标注规范（2017）](https://www.w3.org/TR/2017/REC-annotation-model-20170223/#text-quote-selector)和 [Hypothesis 的锚点核对](https://github.com/hypothesis/client/blob/1c9d82c8beed244d42cb2f685ae17fdf4824ad70/src/annotator/anchoring/html.ts)（主许可 BSD-2-Clause）。这里只处理纯文本，沿用 WriteHub 解析器与既有定位函数，不移植浏览器代码或模糊匹配。
 
@@ -224,7 +234,7 @@ python -B -m oruvoa --book book.db --file request.json
 | 留下观察和读者问题 | observation 或 question 传 note 与 origin。可传 quote 和 start。question 会进入作者收件箱。draft 中的 question 另用于作者接力。 |
 | 把判断定位到来源 | citation 传 quote、source_quote 和 origin。重复处用 start 和 source_start。正文和依据的位置都对上才保存，文字或位置变化需要复核。定位相符不能证明语义。 |
 | 允许推翻或停止 | challenge 或 pause 传 note 和 origin。所在分支及其后续版本停止对读者输出。context 查看 unresolved，resolve 传 target 和 decision 记录处置。旧版自身的记录不因子版处置消失。 |
-| 管理人物知情 | world 传 pov_character、chapter_num 和 secrets 对象数组，每项含 id、terms、known_by、revealed_in_chapter。最近一次设定沿分支生效，按字面检查当前正文。读 check.passed 判断是否泄密。 |
+| 管理人物知情 | world 传 pov_character、chapter_num 和 secrets 对象数组，每项含 id、terms、known_by、revealed_in_chapter。check.passed 只针对本次提交的设定。接手时用 context.world 查看所查分支的字面检查结果。 |
 | 共同试写 | draft 可传 author 署名。compare 传 other 查看两个版本的正文变化和材料是否改变。署名只是调用者声明。 |
 | 盲读 | blind 传 other、quote、other_quote、question。选段要唯一。返回 ticket、随机排列的 A 和 B 及问题。react 传 ticket、side、source、reaction。只把这份盲读结果给读者，不要提供私有数据库。 |
 | 交付本地作品 | edition 的 format 可选 text、epub、fdx、interactive。content 分别为文本、Base64 电子书、FDX XML 或完整路径图。先写合规的 Fountain 稿再导出 FDX。每次记录版次编号和内容摘要。 |
