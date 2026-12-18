@@ -44,14 +44,14 @@ This reads the guide as a reference. Look for `exemplar_count` of `1` and the di
 python -m writehub.cli fact verify --text "The reading room opens at 9 am." --evidence "The reading room opens at 9 am." --json
 ```
 
-Run it again with `10` in place of `9` in `--text`. Keep the source at 9 am.
+Run it again with `10` in place of `9` in `--text`. Keep the source at 9 am and compare the first claim.
 
-| Draft | `claims[0].verdict` | What the author can do |
-| --- | --- | --- |
-| 9 am | `SUPPORTED` | Check the exact wording in `evidence_quote`. |
-| 10 am | `CONTRADICTED` | Correct the time or find the new schedule. |
+| Draft | `claims[0].verdict` |
+| --- | --- |
+| 9 am | `SUPPORTED` |
+| 10 am | `CONTRADICTED` |
 
-This checks the draft against a supplied notice. It cannot tell you whether the library has changed its hours.
+Read the original notice in `evidence_quote`. You can correct the draft or look for a newer notice. The check alone cannot tell you when the library opens today.
 
 ## Pick up a manuscript
 

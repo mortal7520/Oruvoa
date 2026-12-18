@@ -44,14 +44,14 @@ python -B -m writehub.cli intake work_study --file docs/ai-author.md --json
 python -m writehub.cli fact verify --text "阅览室每天上午 9 点开放。" --evidence "阅览室每天上午 9 点开放。" --json
 ```
 
-把 `--text` 里的时间改成 10 点，材料里仍然写 9 点。
+把 `--text` 里的时间改成 10 点，材料里仍然写 9 点。再运行一次，对照第一条判断。
 
-| 稿件 | `claims[0].verdict` | 作者接下来可以做什么 |
-| --- | --- | --- |
-| 9 点 | `SUPPORTED` | 在 `evidence_quote` 里对照原话。 |
-| 10 点 | `CONTRADICTED` | 改回 9 点，或找一份更新的开馆通知。 |
+| 稿件 | `claims[0].verdict` |
+| --- | --- |
+| 9 点 | `SUPPORTED` |
+| 10 点 | `CONTRADICTED` |
 
-工具能发现稿件和通知写得不同。至于图书馆今天几点开门，还得看这份通知是否仍然有效。
+回到 `evidence_quote` 看通知原文。你可以把稿子改回 9 点，也可以去找更新的通知。图书馆今天几点开门，得看哪一份通知还有效。
 
 ## 换了会话，怎么接着改
 
