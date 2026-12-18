@@ -154,74 +154,6 @@ python -m writehub.cli audit --file "draft.md" --evidence "notes.md" --domain bu
 
 省略 `--file` 与 `--text` 时，也可以通过重定向 UTF-8 标准输入（`stdin`）传入正文。请确保输入端与 Python 双方均显式使用 UTF-8，不要依赖 Windows 默认 Shell 编码。
 
-## v9.1.0 核心用法（中文）
-
-支持的标准领域配置（`--domain`）包括：`technical_doc`、`academic`、`editorial_wechat`、`launch_marketing`、`ecommerce_ad`、`medical_clinical`、`gov_official`、`legal_patent`、`business_memo`、`fiction_novel`、`screenplay_av` 与 `everyday_bilingual`（同时兼容 `tech_security_report`、`wechat_article`、`ecommerce_listing`、`novel_male`、`newsletter` 等别名，均由现有 `writehub/kernel/profiles.py` 统一解析）。语言参数 `--locale` 支持 `zh-CN` 与 `en-US`（省略时按输入文本与领域自动判定）。
-
-### 1. 预写规划与可选反馈（`intake prewrite`、`telemetry`）
-
-- `intake prewrite`（也可通过 `editorial prewrite` 调用）支持 `--topic`、`--domain`、`--locale`、`--audience`、`--platform`、`--prompt`、`--evidence`、`--target-words`，严格区分写作要求（任务目标）、作者预设语境（受众与平台）和待核验素材（`pending_verification`）。
-- 如需自由构思，给这两个预写命令加上 `--no-outline`，或在 Studio 选 Brief only。HTTP 和 MCP 用 `include_outline: false`。默认保留建议分节。关闭后 `sections` 为空，`outline_markdown` 仍保留任务、素材、试读问题和已选反馈。
-- 网页取材默认只存链接。显式启用在线工具后，网页采集和范文调研共用 WSC 单页 HTTP 读取。遇到访问限制、明确缺损或无可用正文时，查看 `fetch.status`。该次读取不会写入网页笔记或计为范文。旧版 WSC 可能没有质量标记，引用前仍需人工对照原页。
-- 可选参数 `--feedback-doc-id` 独立于常规大纲参数，且**必须同时显式传入非空 `--platform`**。开启后，预写最多读取该文档与平台对应的最近 **50** 条本地反馈记录，仅生成供改稿后人工试读复测的问题。
-- `telemetry record` 与 `telemetry analyze`（`--doc-id`、`--platform`、`--metrics`、`--comments`）属于**可选、带噪声的粗粒度信号，绝不充当事实证据**。比率字段（`completion_rate` 与 `ctr`）接受 `0` 到 `1` 的小数或带百分号的字符串（例如 `"75%"`，而不是裸数字 `75`，超出范围的裸数字会被拒收并记入 `ignored_invalid_metrics`），汇总均值按有效记录等权平均（`unweighted_record_mean`）计算。
-- `intake prewrite` **不支持** `--title`、`--genre`、`--style`、`--word-count`、`--language`，请改用 `--topic`、`--prompt`、`--target-words` 与 `--locale`。未登记的 `--domain`（例如 `article`）会回退到 `everyday_bilingual`。小说场景使用 `fiction_novel` 时解析为 `profile_id=fiction_novel` 与 `profile_family=fiction`（本变更同时支持 `novel` 与 `fiction` 别名，旧版 `9.1.0` 请使用标准值 `fiction_novel`）：
-
-```bash
-python -m writehub.cli intake prewrite --domain fiction_novel --locale zh-CN --platform 起点 --topic 雨夜来客 --json
-```
-
-### 2. 综合审计、确定性事实核验与作者自查（`audit`、`editorial reader_check`）
-
-- `audit.review_summary` 单列检查范围和证据状态。仅跑 lint、缺材料、弃判或待核义时都可能 `passed=true`，它只说明已执行的自动检查没有阻断。匹配材料仍需核对原意、例外与引用。`reader_check` 是自查提示，实际记录从预写显式选取。审校不会授权发布。
-- `audit` 支持 `--file` / `--text`、`--domain`、`--evidence`、`--prompt`、`--audience`、`--locale`、`--platform`、`--bib`、`--oss`、`--links`、`--live-cite`、`--sarif`、`--rdjsonl`、`--strict-review`。
-- **仅列实际执行过的检查**：`executed_checks` 与 `reader_check.machine_checked_scope` 只包含本次真正运行过的项目（`lint`、`fact_verify`、`provenance_boundary`、`cite_check`、`dynamic_rubric`），跳过或已卸载的模块不会出现在列表中。单独调用 `editorial reader_check` 仅返回 `mode: "static_prompts_only"`，不包含 `machine_checked_scope`。
-- **事实核验器为确定性实现**：按主题范围检查数值、单位、比较方向、正反极性与限定条件条款，不制造主观分数。证据中的原始限定条件必须在正文中保留，无法识别或与证据措辞不一致的表述会转交人工复核（通过确定性检查但非原文精确匹配时标记 `needs_semantic_review: true`，无法确定匹配时保守标记为未核验或弃权）。
-
-### 3. 证据门禁对比、帕累托排序与 GEPA（`editorial compare`、`gpu pareto`、`gpu gepa`）
-
-- `editorial compare`（`--file` / `--text`、`--draft-b`、`--evidence`、`--source-text`、`--domain`）与 `gpu pareto`（`--candidates`、`--evidence`、`--source-text`、`--domain`）采用保守的证据与不变量门禁诊断，不做启发式文风投票。其中 `semantic_judge_required: true` 与 `semantic_endorsement: false` 为 `editorial compare` 专用字段，`gpu pareto` 返回 `selection_status` 与 `recommended_index`。
-- 只要存在需要保护的原稿，请传入 `--source-text`。显式 `source_text` 采用严格口径：除确保 frontmatter 与代码块、数学公式等受保护区段保持完好外，只要原稿发生任何改动（哪怕仅改动一个词或限定条件），都需要人工复核（`source_revision_requires_review`）。未提供原稿（省略 `--source-text`）时，与证据原文精确匹配且通过核验的草稿仍可获得诊断性选出结果。
-- **保守诊断选择条件**：在满足上述严格 `source_text` 规则的前提下，诊断性选出要求文本非空、原稿不变量完好、无阻断级内置领域 lint 错误（不门禁审阅/建议项及外部 OSS lint），且所有主张在确定性核验中均为与证据原文精确匹配的 `SUPPORTED`（无 `needs_semantic_review`，无限定条件缺失，无未核验/冲突/弃权主张）。
-- **不确定平局、弃权与 GEPA 候选保留**：缺少证据、truth 模块卸载、双方均未通过核验，或双方均获支撑但仍需人工语义判断时，`compare` 返回 `winner: "tie"`。`pareto` 在缺少证据、truth 卸载、未核验或措辞不一致、前沿存在多个可行候选，或出现两两循环时主动弃权（`recommended_index: null`）。`gpu gepa`（`--file`、`--evidence`、`--domain`、`--rounds`、`--local-llm`）始终以原稿作为严格 `source_text` 评估改写：生成的建议仅作为供作者审阅的候选项，原稿文本在 `best_text` 中保持保留，不会用已改动的改写稿自动替换原稿。常规带核验器运行在未决状态下返回 `preserved_original_uncertain` 且 `recommended_label: null`（不做虚假背书）；原稿触发硬失败时返回 `ok: false`（`all_candidates_failed_gate` 或 `original_failed_no_verified_candidate`）且 `recommended_label: null`，硬失败草稿绝不会被推荐。
-- **独立辅助函数的历史纯数值诊断例外**：CLI 与服务层始终接入确定性事实核验器；仅直接调用独立 Python 函数且 `verify_fn=None` 时，才存在面向历史兼容的纯数值诊断例外——即 `compare_drafts_style_controlled` 面对纯数值证据时的 `bare_numeric_coverage_diagnostic`，以及 `pareto_rank_candidates` 在数值证据且调用方提供 `fact_preservation` 分数时的 `unverified_scored_numeric_diagnostic`（仍要求精确未遮罩证据匹配），二者均不构成语义背书。
-- 以上流程均不取消作者审定，外部平台投稿或发布均与本工具相互独立。
-
-### 中文自然示例
-
-```bash
-# 1. 记录可选的发布后读者反馈（比率请写 0..1 或 "75%"，不要写裸数字 75）
-python -m writehub.cli telemetry record \
-  --doc-id wechat-issue-01 --platform wechat \
-  --metrics '{"completion_rate":"75%","ctr":0.12}' \
-  --comments '["证据呢？我找不到实测来源。"]'
-
-# 2. 生成中文本地化预写大纲，并按需附加历史反馈范围（需显式指定 --platform）
-python -m writehub.cli intake prewrite \
-  --topic "本地文档审校实践" --domain editorial_wechat --locale zh-CN \
-  --audience "一线研发与技术编辑" --platform wechat \
-  --feedback-doc-id wechat-issue-01 \
-  --prompt "交代适用边界与实测口径" \
-  --evidence notes.md --target-words 1500
-
-# 3. 对照实测材料与写作要求执行综合审计
-python -m writehub.cli audit \
-  --file draft.md --domain editorial_wechat --locale zh-CN \
-  --audience "一线研发与技术编辑" --platform wechat \
-  --prompt "交代适用边界与实测口径" --evidence notes.md
-
-# 4. 对比两版改稿，同时用 --source-text 保护原稿 frontmatter 与代码块
-python -m writehub.cli editorial compare \
-  --file draft_a.md --draft-b draft_b.md \
-  --evidence notes.md --source-text orig.md --domain editorial_wechat
-
-# 5. 保守帕累托候选排序或运行 GEPA（未加 --local-llm 时仅做排序不改写）
-python -m writehub.cli gpu pareto \
-  --candidates candidates.json --evidence notes.md --source-text orig.md --domain editorial_wechat
-python -m writehub.cli gpu gepa \
-  --file draft.md --evidence notes.md --domain editorial_wechat --rounds 2
-```
-
 ## 在线离线模式与本机服务边界
 
 - **公开静态 / 浏览器离线模式**（GitHub Pages 或未启动本地 `:5292` 时）：可离线使用多场景切换、浏览器 `localStorage` 快照、导出 `.md` 与本地选区差异对比。
@@ -253,25 +185,6 @@ python -m writehub.cli gpu gepa \
   }
 }
 ```
-
-## 工程门禁、基准口径与安全加固
-
-项目结构、交接方式和离线演练见 [Oruvoa 正式架构与作品主干](docs/oruvoa.md)。以下检查针对 WriteHub 引擎。
-
-每次提交均在 **Ubuntu 与 Windows** 的 **Python 3.10 / 3.12** 矩阵上运行门禁：
-
-```bash
-python -m writehub.cli arch-audit --strict --json   # 5层AST守卫、零跨阶段导入、零墓碑复活、UI安全
-python -m writehub.cli module verify --json         # 14/14 四态契约核验与库外审计回执
-python -m writehub.cli eval --strict --json         # 离线黄金夹具套件（文风、确定性主张、引文与不变量）
-python -m writehub.cli bench --iterations 60 --json # 默认仅测核心 lint 耗时（加 --oss 可附带外部 lint 子进程耗时）
-python -m writehub.cli sanitize . --strict --json   # 零私密路径、零密钥、零受限协议、零中点符
-python -m unittest discover -s tests -p "test_*.py" -v
-```
-
-- **基准口径说明**：`wh bench` 默认仅报告核心 lint 耗时（`measurement_scope: "core_lint_only"`，`use_oss=False`，短文档冷启动/热缓存/未见批次耗时），仅在显式传入 `--oss` 时附加外部 OSS lint 子进程耗时（`core_lint_and_oss_subprocesses`）。
-- **本地安全加固（`127.0.0.1:5292`）**：环回 `Host`、`Origin`、`Sec-Fetch-Site`、`application/json` CSRF 校验、CSP + `X-Frame-Options: DENY`、`<iframe sandbox="">` 零脚本预览、`/mcp` 与 `/api/*` 等价权限隔离，以及 `weavon`/`lychee`/`resvg`/`inklecate` 沙箱边界防护，详见 [SECURITY.md](SECURITY.md)。
-- **重构前归档**：v1-v6 历史版本完整保留在 [`archive/v6-monolith`](https://github.com/mortal7520/Oruvoa/tree/archive/v6-monolith)。
 
 ## 写作工艺参考阅读笔记
 

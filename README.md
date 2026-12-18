@@ -154,74 +154,6 @@ python -m writehub.cli audit --file "draft.md" --evidence "notes.md" --domain bu
 
 You can also supply a draft via redirected UTF-8 `stdin` when you omit both `--file` and `--text`. Configure explicit UTF-8 I/O on both sides instead of relying on the default Windows shell encoding.
 
-## v9.1.0 Workflows (US English)
-
-Supported canonical profile domains: `technical_doc`, `academic`, `editorial_wechat`, `launch_marketing`, `ecommerce_ad`, `medical_clinical`, `gov_official`, `legal_patent`, `business_memo`, `fiction_novel`, `screenplay_av`, and `everyday_bilingual` (aliases such as `tech_security_report`, `newsletter`, `landing_page`, `ecommerce_listing`, and `novel_male` also resolve via `writehub/kernel/profiles.py`). Explicit locales are `en-US` and `zh-CN` (auto-detected from text and domain when `--locale` is omitted).
-
-### 1. Prewrite & Opt-In Feedback (`intake prewrite`, `telemetry`)
-
-- `intake prewrite` (or `editorial prewrite`) accepts `--topic`, `--domain`, `--locale`, `--audience`, `--platform`, `--prompt`, `--evidence`, and `--target-words`. It keeps the assignment goal, author brief, and writer-supplied evidence (`pending_verification`) strictly separated.
-- To plan without suggested sections, pass `--no-outline` to either prewrite command, select Brief only in Studio, or send `include_outline: false` over HTTP or MCP. By default, suggested sections remain enabled. Turning them off empties `sections` while keeping the brief, sources, reader questions and selected feedback in `outline_markdown`.
-- URL capture saves a reference by default. With live tools enabled, capture and recon share the WSC single-page HTTP reader. Check `fetch.status` for restrictions, damaged text and empty responses. Failed pages produce no note or exemplar. Older readers may omit quality flags. Check the original page before quoting.
-- Optional `--feedback-doc-id` is a separate prewrite flag and **requires an explicit non-blank `--platform`**. When provided, prewrite reads up to **50** recent local telemetry records for that `doc_id` and `platform` pair to append human retest questions only.
-- `telemetry record` and `telemetry analyze` (`--doc-id`, `--platform`, `--metrics`, `--comments`) are strictly **opt-in, noisy, and never treated as evidence**. Rate metrics (`completion_rate` and `ctr`) accept decimals in `[0, 1]` or explicit percent strings such as `"75%"` (not bare `75`, which is rejected into `ignored_invalid_metrics`), and averages are reported as unweighted record means (`unweighted_record_mean`).
-- `intake prewrite` does **not** support `--title`, `--genre`, `--style`, `--word-count`, or `--language`. Use `--topic`, `--prompt`, `--target-words`, and `--locale` instead. Unknown `--domain` values such as `article` fall back to `everyday_bilingual`. For fiction, `fiction_novel` resolves to `profile_id=fiction_novel` and `profile_family=fiction` (the aliases `novel` and `fiction` also work in this change, while older `9.1.0` releases should use canonical `fiction_novel`):
-
-```bash
-python -m writehub.cli intake prewrite --domain fiction_novel --locale zh-CN --platform 起点 --topic 雨夜来客 --json
-```
-
-### 2. Audit, Deterministic Fact Checks & Reader Check (`audit`, `editorial reader_check`)
-
-- `audit.review_summary` separates coverage from evidence status. `passed=true` means the automated checks run found no blocking issue. It can accompany lint alone, missing evidence, abstentions or pending semantic review. Check meaning, caveats and citations against the source. Reader prompts are self-checks. Prewrite loads recorded feedback only on request. Audit grants no publication approval.
-- `audit` accepts `--file` / `--text`, `--domain`, `--evidence`, `--prompt`, `--audience`, `--locale`, `--platform`, `--bib`, `--oss`, `--links`, `--live-cite`, `--sarif`, `--rdjsonl`, and `--strict-review`.
-- **Checks appear only when actually run**: `executed_checks` and `reader_check.machine_checked_scope` list only checks that ran (`lint`, `fact_verify`, `provenance_boundary`, `cite_check`, `dynamic_rubric`) and omit skipped or detached stages. Standalone `editorial reader_check` returns `mode: "static_prompts_only"` with no `machine_checked_scope`.
-- **The fact verifier is deterministic**: it checks scoped numbers, units, comparatives, polarity, and caveat clauses without inventing a semantic score. Original caveats from the evidence must survive in the draft, and unrecognizable wording goes to manual review (`needs_semantic_review: true` whenever supported wording is not an exact match, or unverified/abstained when deterministic matching cannot verify it).
-
-### 3. Evidence-Gated Compare, Pareto & GEPA (`editorial compare`, `gpu pareto`, `gpu gepa`)
-
-- `editorial compare` (`--file` / `--text`, `--draft-b`, `--evidence`, `--source-text`, `--domain`) and `gpu pareto` (`--candidates`, `--evidence`, `--source-text`, `--domain`) perform conservative, evidence- and invariant-gated diagnostics with no heuristic style voting. `editorial compare` explicitly returns `semantic_judge_required: true` and `semantic_endorsement: false`; `gpu pareto` reports `selection_status` and `recommended_index` instead (those two keys are compare-specific).
-- Pass `--source-text` whenever there is an original draft to protect. Explicit `source_text` is strict: besides keeping frontmatter and protected spans (code blocks, math) intact, any changed source requires human review (`source_revision_requires_review`), even if only one word or condition changes. Without a supplied original (`--source-text` omitted), exact deterministically supported drafts can still receive a diagnostic pick.
-- **Conservative diagnostic choices**: within the strict `source_text` rule above, a diagnostic pick requires a non-empty draft with intact source invariants, zero blocking built-in domain lint findings (soft/review/advisory items and external OSS lint are not gated here), and claims deterministically supported by exact matching prose (no `needs_semantic_review`, no caveat drops, no unverified/contradicted/abstained claims).
-- **Uncertain ties, abstentions & GEPA candidate retention**: `compare` returns `winner: "tie"` when evidence is missing, truth is detached, neither draft is verified, or both drafts are supported/verified and need human semantic review. `pareto` abstains (`recommended_index: null`) on missing evidence, detached truth, unverified or nonidentical wording, multiple viable frontier candidates, or pairwise cycles. `gpu gepa` (`--file`, `--evidence`, `--domain`, `--rounds`, `--local-llm`) evaluates rewrites against the original draft as strict `source_text`: generated suggestions remain candidates for the author, the original text is retained in `best_text`, and there is no automatic replacement with a changed rewrite. Unresolved verifier-backed runs return `preserved_original_uncertain` with `recommended_label: null` (no false endorsement), and hard-failed originals return `ok: false` (`all_candidates_failed_gate` or `original_failed_no_verified_candidate`) with `recommended_label: null` (a hard-failed draft is never recommended).
-- **Legacy standalone numeric-only diagnostic exceptions**: CLI/service calls always wire the deterministic fact verifier. Only direct standalone Python helper calls with `verify_fn=None` can hit the legacy numeric-only diagnostic exceptions: `compare_drafts_style_controlled` against bare numeric-only evidence (`bare_numeric_coverage_diagnostic`), or `pareto_rank_candidates` with numeric evidence and caller-supplied `fact_preservation` scores (`unverified_scored_numeric_diagnostic`, requiring exact unmasked evidence match). Neither carries semantic endorsement.
-- None of these commands removes author approval, and external submission or publishing outside this tool is separate.
-
-### Natural Example (US English)
-
-```bash
-# 1. Record opt-in reader feedback (rates use 0..1 or "75%", never bare 75)
-python -m writehub.cli telemetry record \
-  --doc-id launch-notes-v1 --platform github \
-  --metrics '{"completion_rate":"75%","ctr":0.12}' \
-  --comments '["Setup step 2 was unclear"]'
-
-# 2. Generate a localized prewrite outline with separate optional feedback scope
-python -m writehub.cli intake prewrite \
-  --topic "CLI Cache Release Notes" --domain launch_marketing --locale en-US \
-  --audience "backend maintainers" --platform github \
-  --feedback-doc-id launch-notes-v1 \
-  --prompt "State exact scope and rollout steps" \
-  --evidence notes.md --target-words 700
-
-# 3. Audit the draft against supplied evidence and brief
-python -m writehub.cli audit \
-  --file draft.md --domain launch_marketing --locale en-US \
-  --audience "backend maintainers" --platform github \
-  --prompt "State exact scope and rollout steps" --evidence notes.md
-
-# 4. Compare two revisions while protecting original frontmatter and code spans
-python -m writehub.cli editorial compare \
-  --file draft_a.md --draft-b draft_b.md \
-  --evidence notes.md --source-text orig.md --domain launch_marketing
-
-# 5. Rank candidates conservatively or run GEPA (rank-only unless --local-llm is passed)
-python -m writehub.cli gpu pareto \
-  --candidates candidates.json --evidence notes.md --source-text orig.md --domain launch_marketing
-python -m writehub.cli gpu gepa \
-  --file draft.md --evidence notes.md --domain launch_marketing --rounds 2
-```
-
 ## Public Offline Mode vs Local-Only Server
 
 - **Public Static / Offline Browser Mode** (`public/` on GitHub Pages or when `:5292` is stopped): supports Scenes, browser `localStorage` Snapshots, Export `.md`, and local Selection Diff without a backend.
@@ -256,25 +188,6 @@ No extra browser test framework is required to verify per-scene isolation in the
   }
 }
 ```
-
-## Architecture, Benchmark Scope & Security Gates
-
-Start with the [Oruvoa architecture and offline author walkthrough](docs/oruvoa.md). The checks below cover the WriteHub engine.
-
-Verified on **Ubuntu and Windows** across **Python 3.10 and 3.12**:
-
-```bash
-python -m writehub.cli arch-audit --strict --json   # 5-layer AST guard, 0 cross-stage imports, 0 tombstones, UI safety
-python -m writehub.cli module verify --json         # 14/14 4-state contract verification + out-of-tree receipt
-python -m writehub.cli eval --strict --json         # offline golden fixtures (style, deterministic claims, citations, invariants)
-python -m writehub.cli bench --iterations 60 --json # core lint timings only (add --oss to include OSS lint subprocess timings)
-python -m writehub.cli sanitize . --strict --json   # 0 personal paths, secrets, copyleft markers, or middle dots
-python -m unittest discover -s tests -p "test_*.py" -v
-```
-
-- **Benchmark Scope**: `wh bench` reports core lint timings only (`measurement_scope: "core_lint_only"`, `use_oss=False`, short-document cold/warm/unseen-batch timings) unless `--oss` is passed (`core_lint_and_oss_subprocesses`).
-- **Hardened Local HTTP (`127.0.0.1:5292`)**: Loopback `Host`, `Origin`, `Sec-Fetch-Site`, `application/json` CSRF guards, CSP + `X-Frame-Options: DENY`, sandboxed `<iframe sandbox="">` live preview, confined `/mcp` parity, and sandboxed `weavon`/`lychee`/`resvg`/`inklecate` invocations. See [SECURITY.md](SECURITY.md).
-- **Pre-Refactor Archive**: The earlier v1-v6 monolith is preserved immutably at [`archive/v6-monolith`](https://github.com/mortal7520/Oruvoa/tree/archive/v6-monolith).
 
 ## Method Comparison & Craft Reading Notes
 
