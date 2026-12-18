@@ -87,7 +87,7 @@ flowchart TB
 | 改写正文或换了依据 | `revisions` 记录父版本和新正文。引文同时匹配正文及证据的原文和位置 | 位置移动也会要求核对。没有自动改引文或自动证明同义 |
 | 改动早期情节 | 沿当前分支用 `world` 复查视角、章节和后来补充的限制 | 能发现明示的提前知情，隐含动机与后续因果仍需逐场审读 |
 | 作者更换选稿 | `selections` 追加选择和理由，调用者带回最新 generation | 旧会话不能用过期代数改选或交稿。选回原版不会抹掉另一条路 |
-| 收到迟来的反对意见 | `notes` 指向读过的版本。处置另指向采取行动的版本 | 未处理的来信可留在收件箱。显式暂停和质疑必须有决定，子版的解决不改写祖先 |
+| 收到迟来的反对意见 | `notes` 指向读过的版本，盲读回信在同一事务里关联原问题和选项。处置另指向采取行动的版本 | 同一句话可以问不同的问题。旧回信缺少关联时保留原样，不按原句或来信顺序猜测 |
 | 读者看到某一版 | `journal` 关联版次、内容摘要、来源与事件 | 本地版次号不证明曾对外投递。行为记录默认未核实，署名不证明身份 |
 | 想把做法带到下一部作品 | `learning` 找到实际改过文字的前后版本。新作只接收获准转出的做法和例外 | 预期效应须由作者提出，再用与版次相符的反馈检验。修改和反馈先后出现不能直接证明因果 |
 
@@ -240,7 +240,7 @@ python -B -m oruvoa --book book.db --file request.json
 | 交付本地作品 | edition 的 format 可选 text、epub、fdx、interactive。content 分别为文本、Base64 电子书、FDX XML 或完整路径图。先写合规的 Fountain 稿再导出 FDX。每次记录版次编号和内容摘要。 |
 | 阅读分支 | interactive 另传 routes 数组，每项是 quote、可选 start 和 choices。choices 将选项文字映射到零起算的段落下标。第一个段落是起点。向读者仅提供 play 结果，传 edition 与从起点开始的选项字符串数组 path。选项文字也需作者审阅。 |
 | 接收传播反馈 | outcome 传 edition、event、origin、source、note。事件可为 read、retell、share、purchase、decline、question。来源标签为 self、model、human 或 platform。模型和自评不可登记分享或支付。所有事件都标为未核实。 |
-| 让来信改变作品 | desk 查看整部作品的分支、已生成版次、inbox 和决策。respond 指定目标稿 revision、来信 target 和 decision，允许跨分支采纳或拒绝。原信仍指向原稿。 |
+| 让来信改变作品 | 私有 desk 显示分支、版次、来信 inbox 和决策 decisions。盲读回信在处理前后都可通过 blind 的 ticket、side、question 回查当时的问题与选项。普通 reply 和未记录关联的旧来信没有此字段。respond 指定目标稿 revision、来信 target 和 decision，允许跨分支采纳或拒绝。原信仍指向原稿。 |
 | 让方法接受反证 | 经授权将 method 结果中的 method 对象传给新作品的 lesson，附 reason、counterexample、outcome。结果可为 keep、narrow 或 retire。context 查看本分支记录。没有自动跨书传播。 |
 
 context、desk、compare、handoff 和 export 都是作者私有视图。旧版 export 只保留该分支的 WriteHub 版本、意见与试读选段，无法承载新设定、引文关系、未决事项或阅读事件。要保留完整约束请携带整本数据库。请勿把旧格式当成出版许可。
